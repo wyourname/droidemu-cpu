@@ -448,8 +448,10 @@ mod tests {
         mem.map(0x1000000, 0x1000);
         mem.write_code(0x1000000, &code);
 
-        let mut state = CpuState::default();
-        state.pc = 0x1000000;
+        let mut state = CpuState {
+            pc: 0x1000000,
+            ..Default::default()
+        };
         let result = execute_one(&mut state, &A64Inst::B { imm26: 2 }, &mem);
         assert_eq!(result.unwrap(), ExecResult::BranchTaken);
         assert_eq!(state.pc, 0x1000008);
@@ -474,8 +476,10 @@ mod tests {
     #[test]
     fn a64_flag_setting_xzr_destination_does_not_modify_sp() {
         let mem = TestMemory::new();
-        let mut state = CpuState::default();
-        state.sp = 0x8000_0000;
+        let mut state = CpuState {
+            sp: 0x8000_0000,
+            ..Default::default()
+        };
         state.write_reg(0, 0x2000_0100);
 
         let result = execute_one(
@@ -501,8 +505,10 @@ mod tests {
         let mut mem = TestMemory::new();
         mem.map(0x1000000, 0x1000);
 
-        let mut state = CpuState::default();
-        state.sp = 0x1000100;
+        let mut state = CpuState {
+            sp: 0x1000100,
+            ..Default::default()
+        };
 
         execute_one(&mut state, &decode_a64(0xf90003ff).unwrap(), &mem).unwrap();
 
@@ -516,8 +522,10 @@ mod tests {
         mem.map(0x1000000, 0x1000);
         mem.write_u64(0x1000100, 0xDEAD_BEEF_CAFE_BABE).unwrap();
 
-        let mut state = CpuState::default();
-        state.sp = 0x1000100;
+        let mut state = CpuState {
+            sp: 0x1000100,
+            ..Default::default()
+        };
 
         execute_one(&mut state, &decode_a64(0xf94003ff).unwrap(), &mem).unwrap();
 
@@ -576,8 +584,10 @@ mod tests {
     #[test]
     fn a64_mrs_tpidr_el0_reads_thread_pointer() {
         let mem = TestMemory::new();
-        let mut state = CpuState::default();
-        state.tpidr_el0 = 0x7000_1234_5678;
+        let mut state = CpuState {
+            tpidr_el0: 0x7000_1234_5678,
+            ..Default::default()
+        };
 
         execute_one(
             &mut state,

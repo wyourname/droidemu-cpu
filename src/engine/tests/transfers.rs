@@ -6,8 +6,10 @@ const END: u64 = BASE + PAGE_SIZE;
 fn for_each_tier(mut check: impl FnMut(&mut ExecutionEngine, &FastTestMemory, &mut CpuState)) {
     for enable_jit in [false, true] {
         let mem = FastTestMemory::new(BASE, 1, true);
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         let mut engine = ExecutionEngine::new(EngineConfig {
             enable_jit,
             jit_threshold: 0,
@@ -74,10 +76,12 @@ fn pair_spans_preserve_width_extension_and_register_roles() {
                             } else {
                                 address.wrapping_add_signed(-delta)
                             };
-                            let mut state = CpuState::default();
-                            state.pc = BASE;
-                            state.nzcv = 0xa000_0000;
-                            state.sp = END + 128;
+                            let mut state = CpuState {
+                                pc: BASE,
+                                nzcv: 0xa000_0000,
+                                sp: END + 128,
+                                ..Default::default()
+                            };
                             state.regs[0] = values[0];
                             state.regs[2] = values[1];
                             if rn == 31 {
@@ -276,8 +280,10 @@ fn smc_exhausts_native_arena_and_rebuilds_links_across_generations() {
     mem.write_words(start, &body);
     mem.write_words(END, &[0x1400_0001, 0x17ff_ffbf]); // b +4; b -260
 
-    let mut state = CpuState::default();
-    state.pc = start;
+    let mut state = CpuState {
+        pc: start,
+        ..Default::default()
+    };
     state.regs[0] = u64::from(MOVZ);
     state.regs[1] = start;
     let mut engine = ExecutionEngine::new(EngineConfig {

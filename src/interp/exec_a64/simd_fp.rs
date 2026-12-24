@@ -494,11 +494,11 @@ pub fn execute(
             if *size == 1 {
                 let lanes = if *q == 1 { 2 } else { 1 };
                 let mut result = [0u64; 2];
-                for i in 0..lanes {
+                for (i, slot) in result[..lanes].iter_mut().enumerate() {
                     let a_val = f64::from_bits(if i == 0 { rn_lo } else { rn_hi });
                     let b_val = f64::from_bits(if i == 0 { rm_lo } else { rm_hi });
                     let c_val = f64::from_bits(if i == 0 { rd_lo } else { rd_hi });
-                    result[i] = (c_val + a_val * b_val).to_bits();
+                    *slot = (c_val + a_val * b_val).to_bits();
                 }
                 if *q == 1 {
                     state.write_vreg128(*rd, result[0], result[1]);
@@ -557,11 +557,11 @@ pub fn execute(
             if *size == 1 {
                 let lanes = if *q == 1 { 2 } else { 1 };
                 let mut result = [0u64; 2];
-                for i in 0..lanes {
+                for (i, slot) in result[..lanes].iter_mut().enumerate() {
                     let a_val = f64::from_bits(if i == 0 { rn_lo } else { rn_hi });
                     let b_val = f64::from_bits(if i == 0 { rm_lo } else { rm_hi });
                     let c_val = f64::from_bits(if i == 0 { rd_lo } else { rd_hi });
-                    result[i] = (c_val - a_val * b_val).to_bits();
+                    *slot = (c_val - a_val * b_val).to_bits();
                 }
                 if *q == 1 {
                     state.write_vreg128(*rd, result[0], result[1]);
@@ -835,11 +835,11 @@ pub fn execute(
             if *size == 1 {
                 let lanes = if *q == 1 { 2 } else { 1 };
                 let mut result = [0u64; 2];
-                for i in 0..lanes {
+                for (i, slot) in result[..lanes].iter_mut().enumerate() {
                     let a = f64::from_bits(if i == 0 { rn_lo } else { rn_hi });
                     let b = f64::from_bits(if i == 0 { rm_lo } else { rm_hi });
                     let cmp = if *eq { a == b } else { a > b };
-                    result[i] = if cmp { 0xFFFFFFFFFFFFFFFF } else { 0 };
+                    *slot = if cmp { 0xFFFFFFFFFFFFFFFF } else { 0 };
                 }
                 if *q == 1 {
                     state.write_vreg128(*rd, result[0], result[1]);
@@ -1704,8 +1704,8 @@ pub fn execute(
             size,
         } => {
             simd_binop(state, *rd, *rn, *rm, *q, *size, |a, b| {
-                let sa = to_signed(a, *size) as i64;
-                let sb = to_signed(b, *size) as i64;
+                let sa = to_signed(a, *size);
+                let sb = to_signed(b, *size);
                 let sum = sa.wrapping_add(sb);
                 saturate_signed(sum, *size)
             });
@@ -1734,8 +1734,8 @@ pub fn execute(
             size,
         } => {
             simd_binop(state, *rd, *rn, *rm, *q, *size, |a, b| {
-                let sa = to_signed(a, *size) as i64;
-                let sb = to_signed(b, *size) as i64;
+                let sa = to_signed(a, *size);
+                let sb = to_signed(b, *size);
                 let diff = sa.wrapping_sub(sb);
                 saturate_signed(diff, *size)
             });
@@ -1749,9 +1749,7 @@ pub fn execute(
             q,
             size,
         } => {
-            simd_binop(state, *rd, *rn, *rm, *q, *size, |a, b| {
-                if a >= b { a - b } else { 0 }
-            });
+            simd_binop(state, *rd, *rn, *rm, *q, *size, |a, b| a.saturating_sub(b));
             Ok(Some(ExecResult::Continue))
         }
         // SHSUB: signed halving subtract
@@ -1763,8 +1761,8 @@ pub fn execute(
             size,
         } => {
             simd_binop(state, *rd, *rn, *rm, *q, *size, |a, b| {
-                let sa = to_signed(a, *size) as i64;
-                let sb = to_signed(b, *size) as i64;
+                let sa = to_signed(a, *size);
+                let sb = to_signed(b, *size);
                 ((sa - sb) / 2) as u64
             });
             Ok(Some(ExecResult::Continue))
@@ -1791,8 +1789,8 @@ pub fn execute(
             size,
         } => {
             simd_binop(state, *rd, *rn, *rm, *q, *size, |a, b| {
-                let sa = to_signed(a, *size) as i64;
-                let sb = to_signed(b, *size) as i64;
+                let sa = to_signed(a, *size);
+                let sb = to_signed(b, *size);
                 let product = sa.wrapping_mul(sb).wrapping_mul(2);
                 // High part: shift right by element size
                 let shift = 8 << *size; // 8, 16, 32, 64
@@ -1810,8 +1808,8 @@ pub fn execute(
             size,
         } => {
             simd_binop(state, *rd, *rn, *rm, *q, *size, |a, b| {
-                let sa = to_signed(a, *size) as i64;
-                let sb = to_signed(b, *size) as i64;
+                let sa = to_signed(a, *size);
+                let sb = to_signed(b, *size);
                 let product = sa.wrapping_mul(sb).wrapping_mul(2);
                 let shift = 8 << *size;
                 let rounding = 1i64 << (shift - 1);
@@ -2407,11 +2405,7 @@ pub fn execute(
                 simd_set_elem(&mut r_lo, &mut r_hi, i * 2, eb, a);
                 simd_set_elem(&mut r_lo, &mut r_hi, i * 2 + 1, eb, b);
             }
-            if *q == 1 {
-                state.write_vreg128(*rd, r_lo, r_hi);
-            } else {
-                state.write_vreg(*rd, r_lo);
-            }
+            write_simd_result(state, *rd, *q, r_lo, r_hi);
             Ok(Some(ExecResult::Continue))
         }
 
@@ -2483,11 +2477,7 @@ pub fn execute(
             if sub_elem_bits >= elem_bits {
                 // Invalid: skip
                 let (lo, hi) = state.read_vreg128(*rn);
-                if *q == 1 {
-                    state.write_vreg128(*rd, lo, hi);
-                } else {
-                    state.write_vreg(*rd, lo);
-                }
+                write_simd_result(state, *rd, *q, lo, hi);
             } else {
                 let (lo, hi) = state.read_vreg128(*rn);
                 let num_chunks = if *q == 1 {
@@ -2507,11 +2497,7 @@ pub fn execute(
                         simd_insert_bits(&mut r_lo, &mut r_hi, dst_bit, sub_elem_bits, val);
                     }
                 }
-                if *q == 1 {
-                    state.write_vreg128(*rd, r_lo, r_hi);
-                } else {
-                    state.write_vreg(*rd, r_lo);
-                }
+                write_simd_result(state, *rd, *q, r_lo, r_hi);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -2905,10 +2891,10 @@ fn simd_fp_binop(
         let (rn_lo, rn_hi) = state.read_vreg128(rn);
         let (rm_lo, rm_hi) = state.read_vreg128(rm);
         let mut result = [0u64; 2];
-        for i in 0..lanes {
+        for (i, slot) in result[..lanes].iter_mut().enumerate() {
             let a = f64::from_bits(if i == 0 { rn_lo } else { rn_hi });
             let b = f64::from_bits(if i == 0 { rm_lo } else { rm_hi });
-            result[i] = op(a, b).to_bits();
+            *slot = op(a, b).to_bits();
         }
         write_simd_result(state, rd, q, result[0], result[1]);
     } else {
@@ -2947,9 +2933,9 @@ fn simd_fp_unop(state: &mut CpuState, rd: u8, rn: u8, q: u8, size: u8, op: impl 
         let lanes = if q == 1 { 2 } else { 1 };
         let (rn_lo, rn_hi) = state.read_vreg128(rn);
         let mut result = [0u64; 2];
-        for i in 0..lanes {
+        for (i, slot) in result[..lanes].iter_mut().enumerate() {
             let a = f64::from_bits(if i == 0 { rn_lo } else { rn_hi });
-            result[i] = op(a).to_bits();
+            *slot = op(a).to_bits();
         }
         write_simd_result(state, rd, q, result[0], result[1]);
     } else {
@@ -3241,14 +3227,14 @@ fn simd_widen_shift(
     let mut r_lo = 0u64;
     let mut r_hi = 0u64;
     for i in 0..lanes {
-        let a = (src_half >> ((i as u32) * src_bits)) & src_mask;
+        let a = (src_half >> (i * src_bits)) & src_mask;
         let widened = if is_signed {
             to_signed(a, size) as u64
         } else {
             a
         };
         let result = (widened << shift) & dst_mask;
-        let d = (i as u32) * dst_bits;
+        let d = i * dst_bits;
         if d < 64 {
             r_lo |= result << d;
         } else {
@@ -3304,10 +3290,10 @@ fn simd_fp_cmp_reg(
     if size == 1 {
         let lanes = if q == 1 { 2 } else { 1 };
         let mut result = [0u64; 2];
-        for i in 0..lanes {
+        for (i, slot) in result[..lanes].iter_mut().enumerate() {
             let a = f64::from_bits(if i == 0 { rn_lo } else { rn_hi });
             let b = f64::from_bits(if i == 0 { rm_lo } else { rm_hi });
-            result[i] = if cmp(a, b) { 0xFFFFFFFFFFFFFFFF } else { 0 };
+            *slot = if cmp(a, b) { 0xFFFFFFFFFFFFFFFF } else { 0 };
         }
         if q == 1 {
             state.write_vreg128(rd, result[0], result[1]);

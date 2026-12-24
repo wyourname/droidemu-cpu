@@ -67,11 +67,13 @@ fn shifted_logical_registers_use_the_encoded_width_and_flags() {
 
 #[test]
 fn logical_aliases_use_zero_registers_and_read_before_write() {
-    let mut state = CpuState::default();
-    state.sp = 0x1234;
+    let mut state = CpuState {
+        sp: 0x1234,
+        nzcv: INITIAL,
+        ..Default::default()
+    };
     state.regs[1] = 0xffff_ffff_8000_0005;
     state.regs[2] = 0xffff_ffff_8000_0003;
-    state.nzcv = INITIAL;
     let code = [
         0x2a02_03e0, // mov w0, w2
         0x2ac2_0422, // orr w2, w1, w2, ror #1

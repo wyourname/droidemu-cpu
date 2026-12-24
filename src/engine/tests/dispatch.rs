@@ -73,8 +73,10 @@ fn linked_exchange_loop_respects_poll_limits_and_target_interior() {
         (4097, u64::MAX, 4097),
         (128, BASE + 10, 3),
     ] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[2] = BASE + 9;
         state.regs[3] = BASE;
         let before = engine.stats();
@@ -138,9 +140,11 @@ fn same_page_loop_preserves_successor_stops_and_invalidation() {
         mem.write_words(BASE, code);
         let width = if thumb { 2 } else { 4 };
         let mut engine = ExecutionEngine::default();
-        let mut initial = CpuState::default();
-        initial.pc = BASE;
-        initial.thumb_mode = thumb;
+        let mut initial = CpuState {
+            pc: BASE,
+            thumb_mode: thumb,
+            ..Default::default()
+        };
         initial.regs[1] = 100;
         let mut warm = initial.clone();
         let (exit, ran) = engine.run(&mut warm, &mem, arch, u64::MAX, 0);
@@ -216,8 +220,10 @@ fn dispatch_eviction_recovers_native_chaining_on_reentry() {
         enable_jit: true,
         jit_threshold: 0,
     });
-    let mut state = CpuState::default();
-    state.pc = BASE;
+    let mut state = CpuState {
+        pc: BASE,
+        ..Default::default()
+    };
     state.regs[1] = 4;
     let (exit, _) = engine.run(&mut state, &mem, A64, u64::MAX, 0);
     assert!(matches!(exit, RunExit::Svc { imm: 0x42, .. }), "{exit:?}");

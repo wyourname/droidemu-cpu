@@ -92,6 +92,8 @@ pub enum Cond {
     A = 0x7,
     S = 0x8,
     Ns = 0x9,
+    P = 0xA,
+    Np = 0xB,
     L = 0xC,
     Ge = 0xD,
     Le = 0xE,
@@ -274,6 +276,94 @@ impl Assembler {
     /// Apply a scalar FP operation where the same XMM register is both operands.
     pub fn scalar_fp_unary_rr(&mut self, is_64: bool, opcode: u8, dst: Xmm) {
         self.scalar_fp_rr(is_64, opcode, dst, dst);
+    }
+
+    /// Load a 64-bit value from `[base + disp]` into the low lane of `dst`, zeroing bits 64..127.
+    pub fn movq_xmm_rm(&mut self, dst: Xmm, base: Reg, disp: i32) {
+        self.emit_sse_mem(0xF3, 0x7E, dst, base, disp);
+    }
+
+    /// Store the low 64 bits of `src` to `[base + disp]`.
+    pub fn movq_mr_xmm(&mut self, base: Reg, disp: i32, src: Xmm) {
+        self.emit_sse_mem(0x66, 0xD6, src, base, disp);
+    }
+
+    /// Move the low 32 bits of `src` XMM into 32-bit GPR `dst` (zero-extended to 64-bit).
+    pub fn movd_r32_xmm(&mut self, dst: Reg, src: Xmm) {
+        self.emit_u8(0x66);
+        self.emit_rex(false, src.hi(), 0, dst.hi(), false);
+        self.emit_u8(0x0F);
+        self.emit_u8(0x7E);
+        self.emit_modrm_rr_bits(src.low3(), dst.low3());
+    }
+
+    /// Move the low 64 bits of `src` XMM into 64-bit GPR `dst`.
+    pub fn movq_r64_xmm(&mut self, dst: Reg, src: Xmm) {
+        self.emit_u8(0x66);
+        self.emit_rex(true, src.hi(), 0, dst.hi(), false);
+        self.emit_u8(0x0F);
+        self.emit_u8(0x7E);
+        self.emit_modrm_rr_bits(src.low3(), dst.low3());
+    }
+
+    /// Unordered scalar FP compare (`ucomiss` / `ucomisd`).
+    pub fn ucomi_scalar_rr(&mut self, is_64: bool, lhs: Xmm, rhs: Xmm) {
+        self.emit_sse_rr_optional(is_64.then_some(0x66), 0x2E, lhs, rhs);
+    }
+
+    /// Convert signed 32-bit or 64-bit GPR `src` to scalar f32/f64 in `dst`.
+    pub fn cvtsi2fp_r(&mut self, fp_is_64: bool, int_is_64: bool, dst: Xmm, src: Reg) {
+        self.emit_u8(if fp_is_64 { 0xF2 } else { 0xF3 });
+        self.emit_rex(int_is_64, dst.hi(), 0, src.hi(), false);
+        self.emit_u8(0x0F);
+        self.emit_u8(0x2A);
+        self.emit_modrm_rr_bits(dst.low3(), src.low3());
+    }
+
+    /// Convert scalar f32/f64 `src` with truncation toward zero into signed 32/64-bit GPR `dst`.
+    pub fn cvttfp2si_r(&mut self, fp_is_64: bool, int_is_64: bool, dst: Reg, src: Xmm) {
+        self.emit_u8(if fp_is_64 { 0xF2 } else { 0xF3 });
+        self.emit_rex(int_is_64, dst.hi(), 0, src.hi(), false);
+        self.emit_u8(0x0F);
+        self.emit_u8(0x2C);
+        self.emit_modrm_rr_bits(dst.low3(), src.low3());
+    }
+
+    /// Convert scalar f32 -> f64 (`cvtss2sd`) or f64 -> f32 (`cvtsd2ss`).
+    pub fn cvt_scalar_fp_rr(&mut self, src_is_64: bool, dst: Xmm, src: Xmm) {
+        self.emit_sse_rr(if src_is_64 { 0xF2 } else { 0xF3 }, 0x5A, dst, src);
+    }
+
+    /// Apply packed f32/f64 arithmetic (`ADD`/`SUB`/`MUL`/`DIV`: `0x58`/`0x5C`/`0x59`/`0x5E`).
+    pub fn packed_fp_rr(&mut self, is_64: bool, opcode: u8, dst: Xmm, src: Xmm) {
+        self.emit_sse_rr_optional(is_64.then_some(0x66), opcode, dst, src);
+    }
+
+    /// Emit a `66 0F <opcode> dst, src` SSE2 packed integer instruction.
+    pub fn sse2_rr(&mut self, opcode: u8, dst: Xmm, src: Xmm) {
+        self.emit_sse_rr(0x66, opcode, dst, src);
+    }
+
+    /// Emit a `66 0F <opcode> /<ext> dst, imm8` SSE2 packed shift-by-immediate instruction.
+    pub fn sse2_shift_ri(&mut self, opcode: u8, ext: u8, dst: Xmm, imm8: u8) {
+        self.emit_u8(0x66);
+        self.emit_rex(false, 0, 0, dst.hi(), false);
+        self.emit_u8(0x0F);
+        self.emit_u8(opcode);
+        self.emit_modrm_rr_bits(ext, dst.low3());
+        self.emit_u8(imm8);
+    }
+
+    /// Emit `shufps dst, src, imm8` (`0F C6 /r ib`).
+    pub fn shufps_rri(&mut self, dst: Xmm, src: Xmm, imm8: u8) {
+        self.emit_sse_rr_optional(None, 0xC6, dst, src);
+        self.emit_u8(imm8);
+    }
+
+    /// Emit `pshufd` (`0x66`), `pshuflw` (`0xF2`), or `pshufhw` (`0xF3`) with `imm8`.
+    pub fn pshuf_rri(&mut self, prefix: u8, dst: Xmm, src: Xmm, imm8: u8) {
+        self.emit_sse_rr(prefix, 0x70, dst, src);
+        self.emit_u8(imm8);
     }
 
     #[inline(always)]
@@ -489,6 +579,26 @@ impl Assembler {
         self.emit_rex(false, dst.hi(), 0, base.hi(), false);
         self.emit_u8(0x0F);
         self.emit_u8(0xB7);
+        self.emit_modrm_disp(dst.low3(), base, disp);
+    }
+
+    pub fn movsx8_rm(&mut self, dst: Reg, base: Reg, disp: i32) {
+        self.emit_rex(true, dst.hi(), 0, base.hi(), false);
+        self.emit_u8(0x0F);
+        self.emit_u8(0xBE);
+        self.emit_modrm_disp(dst.low3(), base, disp);
+    }
+
+    pub fn movsx16_rm(&mut self, dst: Reg, base: Reg, disp: i32) {
+        self.emit_rex(true, dst.hi(), 0, base.hi(), false);
+        self.emit_u8(0x0F);
+        self.emit_u8(0xBF);
+        self.emit_modrm_disp(dst.low3(), base, disp);
+    }
+
+    pub fn movsx32_rm(&mut self, dst: Reg, base: Reg, disp: i32) {
+        self.emit_rex(true, dst.hi(), 0, base.hi(), false);
+        self.emit_u8(0x63);
         self.emit_modrm_disp(dst.low3(), base, disp);
     }
 

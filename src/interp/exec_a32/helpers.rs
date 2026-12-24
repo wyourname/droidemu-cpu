@@ -87,7 +87,7 @@ pub fn decode_arm_imm(val: u32, rotate: u8) -> u32 {
 /// ARM32 addressing mode 2/3: Load/store address calculation
 #[inline(always)]
 pub fn calc_ldr_addr(rn_val: u64, imm: i32, p: bool, u: bool, w: bool) -> (u64, u64) {
-    let offset = imm.abs() as u64;
+    let offset = imm.unsigned_abs() as u64;
     let base = if u {
         rn_val.wrapping_add(offset)
     } else {

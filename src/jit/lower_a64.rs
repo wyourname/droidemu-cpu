@@ -11,6 +11,7 @@
 mod integer;
 mod memory;
 mod reg_cache;
+mod simd;
 
 use crate::block::{A64Op, DecodedBlock};
 use crate::decoder::A64Inst;
@@ -1347,6 +1348,66 @@ impl A64Lowerer {
             }
 
             // ===== Byte / Bit Single-Source Ops =====
+            A64Inst::Rbit { rd, rn, sf } => {
+                if *sf {
+                    self.load_gp(Reg::Rax, *rn);
+                    self.a.bswap64(Reg::Rax);
+                    for (mask, shift) in [
+                        (0x0F0F_0F0F_0F0F_0F0Fu64, 4u8),
+                        (0x3333_3333_3333_3333u64, 2u8),
+                        (0x5555_5555_5555_5555u64, 1u8),
+                    ] {
+                        self.a.mov_ri64(Reg::Rdx, mask);
+                        self.a.mov_rr(Reg::Rcx, Reg::Rax);
+                        self.a.and_rr(Reg::Rax, Reg::Rdx);
+                        self.a.shl_ri(Reg::Rax, shift);
+                        self.a.shr_ri(Reg::Rcx, shift);
+                        self.a.and_rr(Reg::Rcx, Reg::Rdx);
+                        self.a.or_rr(Reg::Rax, Reg::Rcx);
+                    }
+                    self.store_gp(*rd, Reg::Rax);
+                } else {
+                    self.load_gp32(Reg::Rax, *rn);
+                    self.a.bswap32(Reg::Rax);
+                    for (mask, shift) in [
+                        (0x0F0F_0F0Fi32, 4u8),
+                        (0x3333_3333i32, 2u8),
+                        (0x5555_5555i32, 1u8),
+                    ] {
+                        self.a.mov32_rr(Reg::Rcx, Reg::Rax);
+                        self.a.and32_ri32(Reg::Rax, mask);
+                        self.a.shl32_ri(Reg::Rax, shift);
+                        self.a.shr32_ri(Reg::Rcx, shift);
+                        self.a.and32_ri32(Reg::Rcx, mask);
+                        self.a.or32_rr(Reg::Rax, Reg::Rcx);
+                    }
+                    self.store_gp32(*rd, Reg::Rax);
+                }
+                false
+            }
+            A64Inst::Rev16 { rd, rn, sf } => {
+                if *sf {
+                    self.load_gp(Reg::Rax, *rn);
+                    self.a.mov_ri64(Reg::Rdx, 0x00FF_00FF_00FF_00FF);
+                    self.a.mov_rr(Reg::Rcx, Reg::Rax);
+                    self.a.and_rr(Reg::Rax, Reg::Rdx);
+                    self.a.shl_ri(Reg::Rax, 8);
+                    self.a.shr_ri(Reg::Rcx, 8);
+                    self.a.and_rr(Reg::Rcx, Reg::Rdx);
+                    self.a.or_rr(Reg::Rax, Reg::Rcx);
+                    self.store_gp(*rd, Reg::Rax);
+                } else {
+                    self.load_gp32(Reg::Rax, *rn);
+                    self.a.mov32_rr(Reg::Rcx, Reg::Rax);
+                    self.a.and32_ri32(Reg::Rax, 0x00FF_00FF);
+                    self.a.shl32_ri(Reg::Rax, 8);
+                    self.a.shr32_ri(Reg::Rcx, 8);
+                    self.a.and32_ri32(Reg::Rcx, 0x00FF_00FF);
+                    self.a.or32_rr(Reg::Rax, Reg::Rcx);
+                    self.store_gp32(*rd, Reg::Rax);
+                }
+                false
+            }
             A64Inst::Rev64 { rd, rn } => {
                 self.load_gp(Reg::Rax, *rn);
                 self.a.bswap64(Reg::Rax);
@@ -1391,6 +1452,40 @@ impl A64Lowerer {
                     self.a.jmp(done);
                     self.a.bind(is_zero);
                     self.a.mov_ri32(Reg::Rax, 32);
+                }
+                self.a.bind(done);
+                self.store_gp(*rd, Reg::Rax);
+                false
+            }
+            A64Inst::Cls { rd, rn, sf } => {
+                let all_same = self.a.new_label();
+                let done = self.a.new_label();
+                if *sf {
+                    self.load_gp(Reg::Rcx, *rn);
+                    self.a.mov_rr(Reg::Rax, Reg::Rcx);
+                    self.a.sar_ri(Reg::Rax, 63);
+                    self.a.xor_rr(Reg::Rcx, Reg::Rax);
+                    self.a.test_rr(Reg::Rcx, Reg::Rcx);
+                    self.a.jcc(Cond::E, all_same);
+                    self.a.bsr64(Reg::Rax, Reg::Rcx);
+                    self.a.xor32_ri32(Reg::Rax, 63);
+                    self.a.sub32_ri32(Reg::Rax, 1);
+                    self.a.jmp(done);
+                    self.a.bind(all_same);
+                    self.a.mov_ri32(Reg::Rax, 63);
+                } else {
+                    self.load_gp32(Reg::Rcx, *rn);
+                    self.a.mov32_rr(Reg::Rax, Reg::Rcx);
+                    self.a.sar32_ri(Reg::Rax, 31);
+                    self.a.xor32_rr(Reg::Rcx, Reg::Rax);
+                    self.a.test32_rr(Reg::Rcx, Reg::Rcx);
+                    self.a.jcc(Cond::E, all_same);
+                    self.a.bsr32(Reg::Rax, Reg::Rcx);
+                    self.a.xor32_ri32(Reg::Rax, 31);
+                    self.a.sub32_ri32(Reg::Rax, 1);
+                    self.a.jmp(done);
+                    self.a.bind(all_same);
+                    self.a.mov_ri32(Reg::Rax, 31);
                 }
                 self.a.bind(done);
                 self.store_gp(*rd, Reg::Rax);
@@ -2471,7 +2566,8 @@ impl A64Lowerer {
                 true
             }
 
-            // ===== Everything Else (SIMD/FP/Crypto/Atomics/Exclusive/CRC/Rbit/Cls) =====
+            // ===== Remaining Scalar FP & NEON SIMD, then Interpreter Fallback =====
+            inst if self.try_lower_fp_simd(inst) => false,
             _ => self.emit_fallback_op(op, index, pc, next_pc),
         }
     }

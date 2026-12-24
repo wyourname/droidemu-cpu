@@ -414,7 +414,7 @@ fn fp32_to_fp16(val: f32) -> u16 {
     let bits = val.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exp = ((bits >> 23) & 0xFF) as i32;
-    let mantissa = (bits & 0x7FFFFF) as u32;
+    let mantissa = bits & 0x7FFFFF;
 
     if exp == 0 {
         return sign; // zero

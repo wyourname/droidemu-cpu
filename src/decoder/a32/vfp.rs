@@ -31,20 +31,13 @@ pub fn decode_vfp_load_store(inst: u32) -> Result<A32Inst> {
     let l = (inst >> 20) & 1;
     let u = (inst >> 23) & 1; // up/down (add/subtract offset)
     let rn = ((inst >> 16) & 0xF) as u8;
-    let imm8 = (inst & 0xFF) as u32;
+    let imm8 = inst & 0xFF;
     let offset = imm8 << 2;
 
     // Register encoding for VFP: bit[8]=0 for S regs
-    let dd: u8;
-    if is_64 {
-        let vd = ((inst >> 12) & 0xF) as u8;
-        let d = ((inst >> 22) & 1) as u8;
-        dd = (d << 4) | vd;
-    } else {
-        let vd = ((inst >> 12) & 0xF) as u8;
-        let d = ((inst >> 22) & 1) as u8;
-        dd = (d << 4) | vd;
-    }
+    let vd = ((inst >> 12) & 0xF) as u8;
+    let d = ((inst >> 22) & 1) as u8;
+    let dd = (d << 4) | vd;
 
     if l == 1 {
         Ok(A32Inst::VldrVfp {

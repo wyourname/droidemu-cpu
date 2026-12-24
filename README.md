@@ -12,13 +12,13 @@ A pure-Rust, zero-FFI **AArch64 / ARM32 / Thumb** CPU execution engine and **x86
   - **Tier 1**: Cached basic-block interpreter with pre-decoded/classified ops and `SoftTlb`.
   - **Tier 2**: Native x86-64 JIT compiler with inline `SoftTlb`, zero-dependency typed x86-64 assembler, and direct block chaining.
 - **JIT Optimizations**:
-  - **W^X Dual-Mapped `CodeBuffer`**: Linux `memfd` dual RW/RX views bounded at 32 MiB — never calls `mprotect` per block.
+  - **Cross-Platform W^X `CodeBuffer`**: Linux dual-mapped `memfd_create` RW/RX slabs (zero per-block `mprotect`), macOS/Unix `mmap`/`mprotect` W^X slabs, and Windows `VirtualAlloc`/`VirtualProtect` + `FlushInstructionCache` slabs, bounded at 32 MiB.
   - **65K Folded `JitDispatchTable`**: Mode-aware direct-mapped native tail dispatch.
-  - **Direct A64 Block Linking (`LinkTable`)**: Patchable 5-byte `jmp rel32` direct chaining across static successors with precise `until` / SMC unlinking.
+  - **Direct A64 Block Linking (`LinkTable`)**: Patchable 5-byte `jmp rel32` direct chaining across static successors on Linux, macOS, and Windows with precise `until` / SMC unlinking.
   - **Write-Back Register Cache (`RegCache`)**: 5-slot host register cache (`R15`, `R8..R11`) eliminating redundant `CpuState` spills inside basic blocks.
   - **Live-EFLAGS `B.cond` Fusion**: Fuses flag-setting ALU ops directly into x86 conditional jumps without materializing `NZCV`.
   - **Register-Resident Linear Loop Compiler**: Compiles hot A64/A32/Thumb scalar & memory loops (including A32 `BlockTransfer`) with hoisted TLB checks.
-  - **Native FP / SIMD / Atomics**: Native x86-64 lowering for scalar FP, `LDAR`/`STLR`, `LDXR`/`STXR`/`CLREX`, and LSE atomics, plus full interpreter parity for NEON/AES/SHA1/SHA256.
+  - **Native Scalar FP, NEON SIMD, Bitops & Atomics**: Baseline-SSE2 x86-64 lowering for A64 scalar bitops (`RBIT`/`REV16`/`CLS`), scalar FP arithmetic/conversions/comparisons/FMA (`FCMP`/`FCSEL`/`FMADD`/`FCVT`/`SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`), core NEON SIMD ops (bitwise, `MOVI`/`FMOVI`, vector ALU/FP/cmp, lane insert/extract/dup, `EXT`/`ZIP`/`UZP`/`REV`, shifts/widening shifts), `LDAR`/`STLR`, `LDXR`/`STXR`/`CLREX`, and LSE atomics, plus full interpreter parity for extended NEON and AES/SHA1/SHA256.
   - **Memory Epoch & SMC Coherence**: Epoch-tracked `SoftTlb` flushes without evicting the code cache; write-protected translated code pages trap self-modifying stores cleanly.
 
 ## Architecture Overview
@@ -43,7 +43,7 @@ Add `droidemu-cpu` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-droidemu-cpu = "0.1"
+droidemu-cpu = "0.2"
 ```
 
 Run an AArch64 loop with `ExecutionEngine` and a flat fast-page memory provider (see [`examples/a64_sum.rs`](examples/a64_sum.rs)):

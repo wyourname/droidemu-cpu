@@ -85,7 +85,7 @@ pub fn decode(inst: u32) -> Result<A64Inst> {
         let b40 = ((inst >> 19) & 0x1F) as u8;
         let imm14 = ((inst >> 5) & 0x3FFF) as i16;
         let imm14 = if imm14 & (1 << 13) != 0 {
-            (imm14 | !((1 << 14) - 1)) as i16
+            imm14 | !((1 << 14) - 1)
         } else {
             imm14
         };
@@ -110,12 +110,12 @@ pub fn decode(inst: u32) -> Result<A64Inst> {
         if l == 0 && crn == 0b0010 {
             let hint_op = (crm << 3) | imm;
             return match hint_op {
-                0b0000_000 => Ok(A64Inst::Nop),
-                0b0000_001 => Ok(A64Inst::Yield),
-                0b0000_010 => Ok(A64Inst::Wfe),
-                0b0000_011 => Ok(A64Inst::Wfi),
-                0b0000_100 => Ok(A64Inst::Sev),
-                _ => Ok(A64Inst::Hint { imm: hint_op as u8 }),
+                0b000_0000 => Ok(A64Inst::Nop),
+                0b000_0001 => Ok(A64Inst::Yield),
+                0b000_0010 => Ok(A64Inst::Wfe),
+                0b000_0011 => Ok(A64Inst::Wfi),
+                0b000_0100 => Ok(A64Inst::Sev),
+                _ => Ok(A64Inst::Hint { imm: hint_op }),
             };
         }
 

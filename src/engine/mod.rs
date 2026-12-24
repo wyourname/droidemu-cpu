@@ -838,8 +838,10 @@ mod tests {
             });
             let mut mem = FastTestMemory::new(base, 2, true);
             let mut run = |mem: &FastTestMemory| {
-                let mut state = CpuState::default();
-                state.pc = base;
+                let mut state = CpuState {
+                    pc: base,
+                    ..Default::default()
+                };
                 state.regs[1] = data;
                 let (exit, ran) = engine.run(&mut state, mem, GuestArch::AArch64, u64::MAX, 3);
                 assert!(matches!(exit, RunExit::Svc { .. }), "{exit:?}");
@@ -995,9 +997,11 @@ mod tests {
             0xD503_201F, // nop
         ];
         let until = base + (code.len() as u64) * 4;
-        let mut init = CpuState::default();
-        init.sp = base + 0x2800;
-        init.tpidr_el0 = 0x7000_DEAD_BEEF;
+        let init = CpuState {
+            sp: base + 0x2800,
+            tpidr_el0: 0x7000_DEAD_BEEF,
+            ..Default::default()
+        };
 
         let (_final_state, stats) = run_differential(&code, &init, &[], until);
         if stats.jit.native_enabled {
@@ -1047,8 +1051,10 @@ mod tests {
         ];
 
         let until = base + (code.len() as u64) * 4;
-        let mut init = CpuState::default();
-        init.sp = stack_addr;
+        let mut init = CpuState {
+            sp: stack_addr,
+            ..Default::default()
+        };
         init.regs[0] = 0x89AB_CDEF_0123_80F5;
         init.regs[1] = cross_addr;
         init.regs[10] = stack_addr + 0x40;
@@ -1083,8 +1089,10 @@ mod tests {
         ];
         mem.write_words(base, &code);
 
-        let mut state = CpuState::default();
-        state.pc = base;
+        let mut state = CpuState {
+            pc: base,
+            ..Default::default()
+        };
         state.regs[1] = 2; // Run twice before patching, then patch, then loop back
         state.regs[2] = 0xD280_0C60; // movz x0, #99
         state.regs[3] = base;
@@ -1118,8 +1126,10 @@ mod tests {
         });
 
         // Warm up & compile block via exact budget of 13 instructions (2 full loops + 3 adds).
-        let mut st = CpuState::default();
-        st.pc = base;
+        let mut st = CpuState {
+            pc: base,
+            ..Default::default()
+        };
         let (exit, ran) = engine.run(&mut st, &mem, GuestArch::AArch64, u64::MAX, 13);
         assert!(matches!(exit, RunExit::BudgetExhausted));
         assert_eq!(ran, 13);
@@ -1149,8 +1159,10 @@ mod tests {
         mem.write_words(base, &vec![0x1400_0001; BLOCK_CAPACITY]);
         let back = 0x1400_0000 | ((-(BLOCK_CAPACITY as i32)) as u32 & 0x03ff_ffff);
         mem.write_words(base + BLOCK_CAPACITY as u64 * 4, &[back]);
-        let mut state = CpuState::default();
-        state.pc = base;
+        let mut state = CpuState {
+            pc: base,
+            ..Default::default()
+        };
         let mut engine = ExecutionEngine::new(EngineConfig {
             enable_jit: true,
             jit_threshold: 0,
@@ -1183,8 +1195,10 @@ mod tests {
         mem.write_words(base, &code);
 
         let n = 100_000u64;
-        let mut state = CpuState::default();
-        state.pc = base;
+        let mut state = CpuState {
+            pc: base,
+            ..Default::default()
+        };
         state.regs[0] = 0;
         state.regs[1] = n;
 
@@ -1221,9 +1235,11 @@ mod tests {
         bytes[12..14].copy_from_slice(&0xBF00u16.to_le_bytes());
         mem.write_raw(base, &bytes);
 
-        let mut state = CpuState::default();
-        state.thumb_mode = true;
-        state.pc = base;
+        let mut state = CpuState {
+            thumb_mode: true,
+            pc: base,
+            ..Default::default()
+        };
         state.regs[0] = 1;
 
         let mut engine = ExecutionEngine::default();

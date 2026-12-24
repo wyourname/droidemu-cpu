@@ -624,15 +624,11 @@ pub fn execute(state: &mut CpuState, inst: &A64Inst) -> Result<Option<ExecResult
             let result = if *is_64 {
                 let divisor = read_gp(state, *rm);
                 let dividend = read_gp(state, *rn);
-                if divisor == 0 { 0 } else { dividend / divisor }
+                dividend.checked_div(divisor).unwrap_or(0)
             } else {
                 let divisor = read_gp(state, *rm) as u32;
                 let dividend = read_gp(state, *rn) as u32;
-                if divisor == 0 {
-                    0
-                } else {
-                    (dividend / divisor) as u64
-                }
+                dividend.checked_div(divisor).unwrap_or(0) as u64
             };
             write_gp(state, *rd, result);
             Ok(Some(ExecResult::Continue))

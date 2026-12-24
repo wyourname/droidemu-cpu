@@ -339,8 +339,10 @@ mod tests {
 
     #[test]
     fn test_condition_eval() {
-        let mut state = CpuState::default();
-        state.nzcv = Z_FLAG; // Zero flag set
+        let state = CpuState {
+            nzcv: Z_FLAG, // Zero flag set
+            ..Default::default()
+        };
 
         assert!(state.eval_cond(Condition::Eq));
         assert!(!state.eval_cond(Condition::Ne));

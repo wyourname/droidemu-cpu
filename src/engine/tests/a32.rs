@@ -32,9 +32,11 @@ fn exchange_captures_lr_and_returns_in_the_callers_mode() {
         mem.write_words(BASE, caller);
         mem.write_words(DATA, callee);
         let mut engine = compiler();
-        let mut state = CpuState::default();
-        state.pc = BASE;
-        state.thumb_mode = thumb;
+        let mut state = CpuState {
+            pc: BASE,
+            thumb_mode: thumb,
+            ..Default::default()
+        };
         state.regs[1] = 0x8123_4567;
         state.regs[14] = DATA | u64::from(!thumb);
         let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 4);
@@ -127,8 +129,10 @@ fn arm32_immediate_transfers_preserve_typed_addressing_semantics() {
     mem.write_u32(data + 80, 0x5566_7788).unwrap();
 
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[1] = data;
         state.regs[2] = 0xaabb_ccdd;
         state.regs[3] = data + 64;
@@ -173,9 +177,11 @@ fn thumb32_immediate_transfers_share_typed_addressing_semantics() {
     mem.write_u32(data + 80, 0x5566_7788).unwrap();
 
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
-        state.thumb_mode = true;
+        let mut state = CpuState {
+            pc: BASE,
+            thumb_mode: true,
+            ..Default::default()
+        };
         state.regs[1] = data;
         state.regs[2] = 0xaabb_ccdd;
         state.regs[3] = data + 64;
@@ -221,8 +227,10 @@ fn arm32_register_offset_transfers_match_interpreter() {
     mem.write_u8(data + 100, 0x80).unwrap();
 
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[1] = data;
         state.regs[2] = 3;
         state.regs[3] = 0xaabb_ccdd;
@@ -274,9 +282,11 @@ fn thumb32_register_offset_transfers_match_interpreter() {
     mem.write_u8(data + 100, 0x80).unwrap();
 
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
-        state.thumb_mode = true;
+        let mut state = CpuState {
+            pc: BASE,
+            thumb_mode: true,
+            ..Default::default()
+        };
         state.regs[1] = data;
         state.regs[2] = 3;
         state.regs[3] = 0xaabb_ccdd;
@@ -318,8 +328,10 @@ fn arm32_multiple_store_commits_all_elements_before_smc_exit() {
     mem.write_words(BASE, &[0xe8a1_000c, 0xe3a0_0001, 0xef00_0042, 0xef00_0000]);
 
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[1] = BASE + 4;
         state.regs[2] = 0xe3a0_0007;
         state.regs[3] = 0xef00_0042;
@@ -346,8 +358,10 @@ fn arm32_preindexed_fault_does_not_commit_writeback() {
     let mem = FastTestMemory::new(BASE, 1, true);
     mem.write_words(BASE, &[0xe5b1_0004, 0xef00_0042]); // ldr r0,[r1,#4]!; svc
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[1] = END - 4;
         let before = state.regs[1];
         let mut engine = ExecutionEngine::new(EngineConfig {
@@ -393,9 +407,11 @@ fn arm32_sparse_multiple_transfers_cover_cold_hot_and_page_boundaries() {
                                 let values = [0x8123_4567 + round, 0x7654_3210, 0xfedc_ba98];
                                 mem.write_u32(address - 4, 0xa5a5_a5a5).unwrap();
                                 mem.write_u32(address + 12, 0x5a5a_5a5a).unwrap();
-                                let mut state = CpuState::default();
-                                state.pc = BASE;
-                                state.nzcv = 0xa000_0000;
+                                let mut state = CpuState {
+                                    pc: BASE,
+                                    nzcv: 0xa000_0000,
+                                    ..Default::default()
+                                };
                                 let base = address.wrapping_add_signed(-i64::from(offset));
                                 state.regs[1] = base;
                                 for (element, reg) in [4, 8, 12].into_iter().enumerate() {
@@ -486,8 +502,10 @@ fn arm32_multiple_transfer_start_address_wraps_before_tlb_probe() {
                     jit_threshold: 0,
                 });
                 for round in 0..2 {
-                    let mut state = CpuState::default();
-                    state.pc = pc;
+                    let mut state = CpuState {
+                        pc,
+                        ..Default::default()
+                    };
                     state.regs[1] = base;
                     for (element, reg) in [4, 8, 12].into_iter().enumerate() {
                         let value = 100 + element as u32 + round;
@@ -540,9 +558,11 @@ fn arm32_multiple_transfers_match_interpreter() {
     mem.write_words(BASE, &code);
 
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
-        state.sp = stack;
+        let mut state = CpuState {
+            pc: BASE,
+            sp: stack,
+            ..Default::default()
+        };
         state.regs[4] = 0x1122_3344;
         state.regs[5] = 0x5566_7788;
         let mut engine = ExecutionEngine::new(EngineConfig {
@@ -572,10 +592,12 @@ fn thumb_push_pop_pc_updates_mode_and_dispatches() {
     let stack = DATA + 12;
 
     for enable_jit in [false, true] {
-        let mut state = CpuState::default();
-        state.pc = BASE;
-        state.thumb_mode = true;
-        state.sp = stack;
+        let mut state = CpuState {
+            pc: BASE,
+            thumb_mode: true,
+            sp: stack,
+            ..Default::default()
+        };
         state.regs[4] = 0x1122_3344;
         state.regs[5] = 0x5566_7788;
         state.regs[14] = (BASE + 8) | 1;
@@ -612,8 +634,10 @@ fn arm32_multiple_transfer_fault_commits_prior_elements_only() {
         let mem = FastTestMemory::new(BASE, 1, true);
         mem.write_words(BASE, &[word, 0xef00_0042]);
         for enable_jit in [false, true] {
-            let mut state = CpuState::default();
-            state.pc = BASE;
+            let mut state = CpuState {
+                pc: BASE,
+                ..Default::default()
+            };
             state.regs[1] = END - 4;
             state.regs[4] = 0x1122_3344;
             state.regs[5] = 0x5566_7788;
@@ -677,9 +701,11 @@ fn thumb16_ldmia_writeback_matches_base_membership() {
             });
             // Two rounds exercise both cold slow-path and warm TLB fast-path under JIT.
             for _ in 0..2 {
-                let mut state = CpuState::default();
-                state.pc = BASE;
-                state.thumb_mode = true;
+                let mut state = CpuState {
+                    pc: BASE,
+                    thumb_mode: true,
+                    ..Default::default()
+                };
                 state.regs[base_reg] = DATA;
                 let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 2);
                 assert!(
@@ -724,8 +750,10 @@ fn arm32_signed_loads_zero_extend_32bit_result_across_tiers() {
             jit_threshold: 0,
         });
         for _ in 0..2 {
-            let mut state = CpuState::default();
-            state.pc = BASE;
+            let mut state = CpuState {
+                pc: BASE,
+                ..Default::default()
+            };
             state.regs[4] = DATA;
             state.regs[5] = 0;
             state.regs[6] = 2;

@@ -505,9 +505,7 @@ fn decode_thumb_adr_add_sp_or_misc(inst: u16) -> Result<A32Inst> {
         };
     }
     if inst & 0xff00 == 0xbe00 {
-        return Ok(A32Inst::Bkpt {
-            imm: (inst & 0xFF) as u16,
-        });
+        return Ok(A32Inst::Bkpt { imm: (inst & 0xFF) });
     }
     if inst & 0xff00 == 0xbf00 {
         let mask = (inst & 0xf) as u8;
@@ -853,7 +851,7 @@ fn decode_thumb32_word_exclusive(inst: u32) -> Option<Result<A32Inst>> {
     let hw2 = (inst & 0xffff) as u16;
     let rn = (hw1 & 0xf) as u8;
     let rt = ((hw2 >> 12) & 0xf) as u8;
-    let imm = ((hw2 & 0xff) * 4) as u16;
+    let imm = (hw2 & 0xff) * 4;
 
     match hw1 & 0xfff0 {
         0xe850 if hw2 & 0x0f00 == 0x0f00 => Some(Ok(A32Inst::Ldrex { rt, rn, imm })),

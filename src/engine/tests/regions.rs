@@ -33,13 +33,15 @@ fn pair_regions_preserve_widths_flags_budgets_and_until() {
                 // Cold/hot runs and every budget boundary in a six-iteration loop.
                 for round in 0..2 {
                     for limit in 1..=31 {
-                        let mut state = CpuState::default();
-                        state.pc = BASE;
+                        let mut state = CpuState {
+                            pc: BASE,
+                            nzcv: 0xb000_0000,
+                            ..Default::default()
+                        };
                         state.regs[1] = 6;
                         state.regs[2] = base;
                         state.regs[3] = u64::MAX;
                         state.regs[4] = u64::MAX;
-                        state.nzcv = 0xb000_0000;
                         for memory in [&mem, &reference] {
                             memory.write_raw(base - 2 * bytes - 4, &[0xa5; 48]);
                             for (index, value) in
@@ -82,8 +84,10 @@ fn pair_regions_preserve_widths_flags_budgets_and_until() {
                     }
                 }
                 for offset in 0..=5 {
-                    let mut state = CpuState::default();
-                    state.pc = BASE;
+                    let mut state = CpuState {
+                        pc: BASE,
+                        ..Default::default()
+                    };
                     state.regs[1] = 6;
                     state.regs[2] = base;
                     let until = BASE + offset * 4;
@@ -118,8 +122,10 @@ fn mixed_pair_and_stream_rechecks_the_changing_base() {
         };
         mem.write_words(BASE, &code);
         mem.write_words(end - 16, &[11, 22, 33, 44]);
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[1] = 4;
         state.regs[2] = end - 12;
         let mut expected = state.clone();
@@ -150,8 +156,10 @@ fn mixed_pair_and_stream_rechecks_the_changing_base() {
 fn pair_region_code_store_invalidates_before_the_following_trap() {
     let mem = FastTestMemory::new(BASE, 1, true);
     mem.write_words(BASE, &[0xf940_0045, 0x1400_0001, 0xa900_1043, 0xd400_0021]); // LDR x5,[x2]; B; STP x3,x4,[x2]; SVC #1
-    let mut state = CpuState::default();
-    state.pc = BASE;
+    let mut state = CpuState {
+        pc: BASE,
+        ..Default::default()
+    };
     state.regs[2] = BASE + 12;
     state.regs[3] = 0xd503_201f_d400_0841; // SVC #0x42; NOP
     state.regs[4] = 0xd503_201f_d503_201f;
@@ -193,8 +201,10 @@ fn pair_region_guard_miss_preserves_fault_order_and_partial_stores() {
                 memory.write_words(BASE, &code);
                 memory.write_u64(end - 8, 0x8765_4321_8000_0001).unwrap();
             }
-            let mut state = CpuState::default();
-            state.pc = BASE;
+            let mut state = CpuState {
+                pc: BASE,
+                ..Default::default()
+            };
             state.regs[0] = 0x7fff_ffff_ffff_ffff;
             state.regs[1] = 2;
             state.regs[2] = end - bytes;
@@ -288,9 +298,11 @@ fn memory_loops_preserve_each_instruction_boundary_and_nzcv() {
             };
             let mem = setup(true);
             let reference = setup(false);
-            let mut state = CpuState::default();
-            state.pc = BASE;
-            state.thumb_mode = thumb;
+            let mut state = CpuState {
+                pc: BASE,
+                thumb_mode: thumb,
+                ..Default::default()
+            };
             state.regs[1] = 30;
             state.regs[2] = base;
             let mut expected = state.clone();
@@ -375,9 +387,11 @@ fn streaming_load_rechecks_each_page_and_commits_only_completed_iterations() {
                 boundary - 17,
                 if pages == 2 { &input[..17] } else { &input },
             );
-            let mut state = CpuState::default();
-            state.pc = BASE;
-            state.thumb_mode = thumb;
+            let mut state = CpuState {
+                pc: BASE,
+                thumb_mode: thumb,
+                ..Default::default()
+            };
             state.regs[count] = input.len() as u64;
             state.regs[pointer] = boundary - 17;
             state.regs[hash] = 2166136261;
@@ -421,8 +435,10 @@ fn unaligned_stream_store_stops_before_the_straddling_element() {
     let mem = FastTestMemory::new(BASE, 2, true);
     mem.write_words(BASE, &[0xb800_4420, 0xf100_0442, 0x54ff_ffc1]); // str w0,[x1],#4; subs; bne
     let end = DATA + PAGE_SIZE;
-    let mut state = CpuState::default();
-    state.pc = BASE;
+    let mut state = CpuState {
+        pc: BASE,
+        ..Default::default()
+    };
     state.regs[0] = 0x7654_3210;
     state.regs[1] = end - 43;
     state.regs[2] = 12;
@@ -471,8 +487,10 @@ fn guarded_code_store_redecodes_the_following_trap() {
         enable_jit: true,
         jit_threshold: 0,
     });
-    let mut state = CpuState::default();
-    state.pc = BASE;
+    let mut state = CpuState {
+        pc: BASE,
+        ..Default::default()
+    };
     state.regs[0] = 0xd400_0841;
     state.regs[2] = BASE + 12;
     let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch64, u64::MAX, 4);
@@ -505,11 +523,13 @@ fn scalar_region_checks_the_entire_span_and_preserves_store_widths() {
             enable_jit: true,
             jit_threshold: 0,
         });
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            nzcv: 0xb000_0000,
+            ..Default::default()
+        };
         state.regs[0] = 0xfeed_0123_4567_89ab;
         state.regs[2] = base;
-        state.nzcv = 0xb000_0000;
         mem.write_u64(base, u64::MAX).unwrap();
         let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch64, u64::MAX, 9);
         assert!(matches!(exit, RunExit::Svc { imm: 0x42, .. }));

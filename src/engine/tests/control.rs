@@ -56,8 +56,10 @@ fn external_stop_interrupts_a_running_chain_and_resumes_at_the_next_block() {
         // add x0,x0,#1; b +4; str x0,[x1]; b -12
         mem.backing
             .write_words(BASE, &[0x9100_0400, 0x1400_0001, 0xf900_0020, 0x17ff_fffd]);
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[1] = BASE + PAGE_SIZE;
         let stop = AtomicBool::new(false);
         let control = RunControl::new(&stop, 0);
@@ -100,8 +102,10 @@ fn timeout_spills_an_infinite_arithmetic_back_edge_and_allows_resume() {
     // add x0,x0,#1; subs x1,x1,#0; b.ne -8
     mem.write_words(BASE, &[0x9100_0400, 0xf100_0021, 0x54ff_ffc1]);
     for mut engine in engines() {
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         state.regs[1] = 1;
         let stop = AtomicBool::new(false);
         let start = Instant::now();
@@ -136,8 +140,10 @@ fn control_preserves_exact_budgets_and_mid_block_until() {
     // add x0,x0,#1; add x0,x0,#1; b -8
     mem.write_words(BASE, &[0x9100_0400, 0x9100_0400, 0x17ff_fffe]);
     for mut engine in engines() {
-        let mut state = CpuState::default();
-        state.pc = BASE;
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
         let stop = AtomicBool::new(true);
         let control = RunControl::new(&stop, 0);
         let (exit, ran) = engine.run_controlled(&mut state, &mem, ARCH, u64::MAX, 0, &control);

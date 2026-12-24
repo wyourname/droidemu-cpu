@@ -144,7 +144,7 @@ pub fn decode_dp_imm(inst: u32) -> Result<A32Inst> {
     // Keep the architectural rotate_imm field. Execution expands it as
     // ROR(imm8, 2 * rotate_imm); storing the bit count here would rotate twice.
     let rotate = ((inst >> 8) & 0xF) as u8;
-    let imm = (inst & 0xFF) as u32;
+    let imm = inst & 0xFF;
 
     match opcode {
         0b0000 => Ok(A32Inst::AndImm {

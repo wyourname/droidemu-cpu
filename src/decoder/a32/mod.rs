@@ -135,7 +135,7 @@ fn decode_unconditional(inst: u32) -> Result<A32Inst> {
         let imm24 = (inst & 0xFFFFFF) as i32;
         let h = ((inst >> 24) & 1) != 0;
         let offset = if imm24 & (1 << 23) != 0 {
-            (imm24 | !0xFFFFFF) as i32
+            imm24 | !0xFFFFFF
         } else {
             imm24
         };

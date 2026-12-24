@@ -294,8 +294,10 @@ mod tests {
     #[test]
     fn step_advances_pc_for_plain_a64_instruction() {
         let mem = TestMemory::new(0x1000, &[0x40, 0x05, 0x80, 0xD2]); // mov x0, #42
-        let mut state = CpuState::default();
-        state.pc = 0x1000;
+        let mut state = CpuState {
+            pc: 0x1000,
+            ..Default::default()
+        };
 
         let outcome = step(&mut state, &mem, GuestArch::AArch64).unwrap();
 
@@ -309,8 +311,10 @@ mod tests {
     #[test]
     fn step_keeps_pc_on_a64_svc() {
         let mem = TestMemory::new(0x1000, &[0x61, 0x24, 0x00, 0xD4]); // svc #0x123
-        let mut state = CpuState::default();
-        state.pc = 0x1000;
+        let mut state = CpuState {
+            pc: 0x1000,
+            ..Default::default()
+        };
 
         let outcome = step(&mut state, &mem, GuestArch::AArch64).unwrap();
 
@@ -321,8 +325,10 @@ mod tests {
     #[test]
     fn step_preserves_a32_swi_imm24() {
         let mem = TestMemory::new(0x1000, &[0x56, 0x34, 0x12, 0xEF]); // swi #0x123456
-        let mut state = CpuState::default();
-        state.pc = 0x1000;
+        let mut state = CpuState {
+            pc: 0x1000,
+            ..Default::default()
+        };
 
         let outcome = step(&mut state, &mem, GuestArch::AArch32).unwrap();
 

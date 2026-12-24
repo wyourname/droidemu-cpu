@@ -181,7 +181,7 @@ pub fn decode(inst: u32) -> Result<A64Inst> {
         let idx = (inst >> 23) & 0x3; // 00=non-temporal, 01=post, 10=offset, 11=pre
         let imm7 = ((inst >> 15) & 0x7F) as i16;
         let imm7 = if imm7 & (1 << 6) != 0 {
-            (imm7 | !0x7F) as i16
+            imm7 | !0x7F
         } else {
             imm7
         };
@@ -365,7 +365,7 @@ pub fn decode(inst: u32) -> Result<A64Inst> {
             };
         }
 
-        let amount = if s == 1 { size as u8 } else { 0 };
+        let amount = if s == 1 { size } else { 0 };
         return match (size, opc) {
             (0b00, 0b00) => Ok(A64Inst::StrReg {
                 rt,
@@ -465,7 +465,7 @@ pub fn decode(inst: u32) -> Result<A64Inst> {
         let idx = (inst >> 10) & 0x3;
         let simm9 = ((inst >> 12) & 0x1FF) as i16;
         let simm9 = if simm9 & (1 << 8) != 0 {
-            (simm9 | !0x1FF) as i16
+            simm9 | !0x1FF
         } else {
             simm9
         };

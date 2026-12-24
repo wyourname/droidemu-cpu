@@ -55,16 +55,16 @@ pub fn execute(
         if *mode == NeonStructureMode::Duplicate {
             let mut bytes = vec![0u8; transfer_size];
             mem.read_bytes(base, &mut bytes)?;
-            for logical in 0..*register_count as usize {
+            for (logical, reg) in register_bytes.iter_mut().enumerate() {
                 let structure = if *structure_count == 1 { 0 } else { logical };
                 let element = &bytes[structure * element_bytes..(structure + 1) * element_bytes];
-                for lane in register_bytes[logical].chunks_exact_mut(element_bytes) {
+                for lane in reg.chunks_exact_mut(element_bytes) {
                     lane.copy_from_slice(element);
                 }
             }
-            for logical in 0..*register_count as usize {
+            for (logical, reg) in register_bytes.iter().enumerate() {
                 let physical = *vd as usize + logical * *register_stride as usize;
-                state.write_vreg(physical as u8, u64::from_le_bytes(register_bytes[logical]));
+                state.write_vreg(physical as u8, u64::from_le_bytes(*reg));
             }
             if let Some(offset) = writeback_offset {
                 write_a32_reg(state, *rn, (base as u32).wrapping_add(offset) as u64);

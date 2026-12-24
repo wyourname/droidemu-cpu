@@ -588,11 +588,11 @@ pub fn execute(
             rs,
             s,
         } => {
-            let a = read_a32_reg(state, *rm, current_pc) as u64;
-            let b = read_a32_reg(state, *rs, current_pc) as u64;
+            let a = read_a32_reg(state, *rm, current_pc);
+            let b = read_a32_reg(state, *rs, current_pc);
             let result = a.wrapping_mul(b);
             write_a32_reg(state, *rd_lo, result as u32 as u64);
-            write_a32_reg(state, *rd_hi, (result >> 32) as u64);
+            write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
                 state.logic_flags_64(result);
             }
@@ -609,7 +609,7 @@ pub fn execute(
             let b = read_a32_reg(state, *rs, current_pc) as i32 as i64;
             let result = a.wrapping_mul(b) as u64;
             write_a32_reg(state, *rd_lo, result as u32 as u64);
-            write_a32_reg(state, *rd_hi, (result >> 32) as u64);
+            write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
                 state.logic_flags_64(result);
             }
@@ -622,13 +622,13 @@ pub fn execute(
             rs,
             s,
         } => {
-            let a = read_a32_reg(state, *rm, current_pc) as u64;
-            let b = read_a32_reg(state, *rs, current_pc) as u64;
-            let acc = ((read_a32_reg(state, *rd_hi, current_pc) as u64) << 32)
-                | (read_a32_reg(state, *rd_lo, current_pc) as u64);
+            let a = read_a32_reg(state, *rm, current_pc);
+            let b = read_a32_reg(state, *rs, current_pc);
+            let acc = (read_a32_reg(state, *rd_hi, current_pc) << 32)
+                | read_a32_reg(state, *rd_lo, current_pc);
             let result = a.wrapping_mul(b).wrapping_add(acc);
             write_a32_reg(state, *rd_lo, result as u32 as u64);
-            write_a32_reg(state, *rd_hi, (result >> 32) as u64);
+            write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
                 state.logic_flags_64(result);
             }
@@ -643,11 +643,11 @@ pub fn execute(
         } => {
             let a = read_a32_reg(state, *rm, current_pc) as i32 as i64;
             let b = read_a32_reg(state, *rs, current_pc) as i32 as i64;
-            let acc = ((read_a32_reg(state, *rd_hi, current_pc) as u64) << 32)
-                | (read_a32_reg(state, *rd_lo, current_pc) as u64);
+            let acc = (read_a32_reg(state, *rd_hi, current_pc) << 32)
+                | read_a32_reg(state, *rd_lo, current_pc);
             let result = (a.wrapping_mul(b) as u64).wrapping_add(acc);
             write_a32_reg(state, *rd_lo, result as u32 as u64);
-            write_a32_reg(state, *rd_hi, (result >> 32) as u64);
+            write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
                 state.logic_flags_64(result);
             }
@@ -813,7 +813,7 @@ pub fn execute(
             let n = read_a32_reg(state, *rn, current_pc) as u32;
             let m = read_a32_reg(state, *rm, current_pc) as u32;
             let lo = (n >> *imm5) & 0xFFFF;
-            let hi = (m as u32 & 0xFFFF) << 16;
+            let hi = (m & 0xFFFF) << 16;
             write_a32_reg(state, *rd, (lo | hi) as u64);
             Ok(Some(ExecResult::Continue))
         }
@@ -1031,7 +1031,7 @@ pub fn execute(
             } else {
                 val.rotate_right(*rotate as u32 * 8)
             };
-            let result = (rotated & 0xFFFF) as u32;
+            let result = rotated & 0xFFFF;
             write_a32_reg(state, *rd, result as u64);
             Ok(Some(ExecResult::Continue))
         }
@@ -1053,7 +1053,7 @@ pub fn execute(
             } else {
                 val.rotate_right(*rotate as u32 * 8)
             };
-            let result = (rotated & 0xFF) as u32;
+            let result = rotated & 0xFF;
             write_a32_reg(state, *rd, result as u64);
             Ok(Some(ExecResult::Continue))
         }
@@ -1076,7 +1076,7 @@ pub fn execute(
             } else {
                 val.rotate_right(*rotate as u32 * 8)
             };
-            let lo = (rotated & 0xFF) as u32;
+            let lo = rotated & 0xFF;
             let hi = ((rotated >> 16) & 0xFF) << 16;
             write_a32_reg(state, *rd, (lo | hi) as u64);
             Ok(Some(ExecResult::Continue))

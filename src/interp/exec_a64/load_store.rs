@@ -320,28 +320,28 @@ pub fn execute(
             if *load {
                 let mut bufs = [[0u8; 16]; 4];
                 if structs_n == 1 {
-                    for r in 0..regs_n {
-                        for b in 0..datasize {
-                            bufs[r][b] = mem.read_u8(addr)?;
+                    for buf in &mut bufs[..regs_n] {
+                        for byte in &mut buf[..datasize] {
+                            *byte = mem.read_u8(addr)?;
                             addr = addr.wrapping_add(1);
                         }
                     }
                 } else {
                     for e in 0..elems {
-                        for s in 0..structs_n {
+                        for buf in &mut bufs[..structs_n] {
                             let dst_off = e * ebytes;
-                            for b in 0..ebytes {
-                                bufs[s][dst_off + b] = mem.read_u8(addr)?;
+                            for byte in &mut buf[dst_off..dst_off + ebytes] {
+                                *byte = mem.read_u8(addr)?;
                                 addr = addr.wrapping_add(1);
                             }
                         }
                     }
                 }
-                for r in 0..regs_n {
+                for (r, buf) in bufs[..regs_n].iter().enumerate() {
                     let reg = (*rt + r as u8) & 31;
-                    let lo = u64::from_le_bytes(bufs[r][0..8].try_into().unwrap());
+                    let lo = u64::from_le_bytes(buf[0..8].try_into().unwrap());
                     let hi = if *q == 1 {
-                        u64::from_le_bytes(bufs[r][8..16].try_into().unwrap())
+                        u64::from_le_bytes(buf[8..16].try_into().unwrap())
                     } else {
                         0
                     };
@@ -349,25 +349,25 @@ pub fn execute(
                 }
             } else {
                 let mut bufs = [[0u8; 16]; 4];
-                for r in 0..regs_n {
+                for (r, buf) in bufs[..regs_n].iter_mut().enumerate() {
                     let reg = (*rt + r as u8) & 31;
                     let (lo, hi) = state.read_vreg128(reg);
-                    bufs[r][0..8].copy_from_slice(&lo.to_le_bytes());
-                    bufs[r][8..16].copy_from_slice(&hi.to_le_bytes());
+                    buf[0..8].copy_from_slice(&lo.to_le_bytes());
+                    buf[8..16].copy_from_slice(&hi.to_le_bytes());
                 }
                 if structs_n == 1 {
-                    for r in 0..regs_n {
-                        for b in 0..datasize {
-                            mem.write_u8(addr, bufs[r][b])?;
+                    for buf in &bufs[..regs_n] {
+                        for &byte in &buf[..datasize] {
+                            mem.write_u8(addr, byte)?;
                             addr = addr.wrapping_add(1);
                         }
                     }
                 } else {
                     for e in 0..elems {
-                        for s in 0..structs_n {
+                        for buf in &bufs[..structs_n] {
                             let src_off = e * ebytes;
-                            for b in 0..ebytes {
-                                mem.write_u8(addr, bufs[s][src_off + b])?;
+                            for &byte in &buf[src_off..src_off + ebytes] {
+                                mem.write_u8(addr, byte)?;
                                 addr = addr.wrapping_add(1);
                             }
                         }

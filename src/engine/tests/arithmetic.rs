@@ -6,19 +6,22 @@ const BASE: u64 = 0x1_0000;
 #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 fn native_counters_exclude_interpreter_helpers_and_faulting_operations() {
     let mem = FastTestMemory::new(BASE, 1, false);
-    // RBIT uses the grouped helper, ADD is native, and the last load faults.
-    mem.write_words(BASE, &[0xdac0_0020, 0x9100_0400, 0xf940_00a4]);
+    // CRC32B uses the grouped helper, ADD is native, and the last load faults.
+    mem.write_words(BASE, &[0x1ac2_4020, 0x9100_0400, 0xf940_00a4]);
     let mut engine = ExecutionEngine::new(EngineConfig {
         enable_jit: true,
         jit_threshold: 0,
     });
-    let mut state = CpuState::default();
-    state.pc = BASE;
-    state.regs[1] = 1;
+    let mut state = CpuState {
+        pc: BASE,
+        ..Default::default()
+    };
+    state.regs[1] = 0;
+    state.regs[2] = 1;
     let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch64, u64::MAX, 3);
     assert!(matches!(exit, RunExit::Fault { pc, .. } if pc == BASE + 8));
     assert_eq!(ran, 2);
-    assert_eq!(state.regs[0], 0x8000_0000_0000_0001);
+    assert_eq!(state.regs[0], 0xf26b_8304);
 
     // Fault in the helper itself. The reset must preserve lifetime counters.
     state.pc = BASE + 12;
@@ -56,9 +59,11 @@ fn native_back_edges_observe_every_budget_boundary_and_materialize_flags() {
             jit_threshold: 0,
         });
         for limit in [1, 2, 3, 4, 63, 64, 65, 66, 67, 127, 128, 129, 149, 150, 151] {
-            let mut state = CpuState::default();
-            state.pc = BASE;
-            state.thumb_mode = thumb;
+            let mut state = CpuState {
+                pc: BASE,
+                thumb_mode: thumb,
+                ..Default::default()
+            };
             state.regs[0] = 0xffff_fffe;
             state.regs[1] = 50;
             let mut reference = state.clone();
@@ -121,8 +126,10 @@ fn forward_conditional_branches_preserve_aliased_operands_and_nzcv() {
             (0x8000_0000, 1, 0x7fff_ffff, 0x3000_0000),
             (0x7fff_ffff, 0xffff_ffff, 0x8000_0000, 0x9000_0000),
         ] {
-            let mut state = CpuState::default();
-            state.pc = BASE;
+            let mut state = CpuState {
+                pc: BASE,
+                ..Default::default()
+            };
             state.regs[0] = lhs;
             state.regs[1] = rhs;
             let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch64, u64::MAX, 2);

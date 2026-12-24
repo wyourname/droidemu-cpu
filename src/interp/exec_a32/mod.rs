@@ -228,17 +228,14 @@ pub fn execute_one_a32(
     current_pc: u64,
 ) -> Result<ExecResult> {
     // Handle condition wrapper
-    match inst {
-        A32Inst::WithCond { cond, inst: inner } => {
-            if *cond != 0xE {
-                let cond_enum = Condition::from_bits(*cond);
-                if !state.eval_cond(cond_enum) {
-                    return Ok(ExecResult::Continue);
-                }
+    if let A32Inst::WithCond { cond, inst: inner } = inst {
+        if *cond != 0xE {
+            let cond_enum = Condition::from_bits(*cond);
+            if !state.eval_cond(cond_enum) {
+                return Ok(ExecResult::Continue);
             }
-            return execute_one_a32(state, inner, mem, current_pc);
         }
-        _ => {}
+        return execute_one_a32(state, inner, mem, current_pc);
     }
 
     // Handle LDM/STM aliases that delegate to the generic LDM/STM forms

@@ -13,7 +13,7 @@ pub fn execute(
 ) -> Result<Option<ExecResult>> {
     match inst {
         A32Inst::B { imm24 } => {
-            let offset = (*imm24 as i32) << 2;
+            let offset = *imm24 << 2;
             let pc = state.pc;
             state.pc = (pc as i64 + 8 + offset as i64) as u64;
             Ok(Some(ExecResult::BranchTaken))
@@ -23,7 +23,7 @@ pub fn execute(
             Ok(Some(ExecResult::BranchTaken))
         }
         A32Inst::Bl { imm24 } => {
-            let offset = (*imm24 as i32) << 2;
+            let offset = *imm24 << 2;
             state.regs[14] = state.pc.wrapping_add(4);
             let pc = state.pc;
             state.pc = (pc as i64 + 8 + offset as i64) as u64;
@@ -60,7 +60,7 @@ pub fn execute(
             Ok(Some(ExecResult::BranchTaken))
         }
         A32Inst::BlxImm { imm24, h } => {
-            let offset = ((*imm24 as i32) << 2) | if *h { 2 } else { 0 };
+            let offset = (*imm24 << 2) | if *h { 2 } else { 0 };
             state.regs[14] = state.pc.wrapping_add(4);
             state.thumb_mode = true;
             let pc = state.pc;

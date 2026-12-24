@@ -12,7 +12,7 @@ pub fn decode(inst: u32) -> Result<A64Inst> {
         // Add/sub (immediate)
         0b010 | 0b011 => decode_add_sub_imm(inst),
         // Logical (immediate) / Move wide (immediate)
-        0b100 | 0b101 | 0b110 | 0b111 => decode_logic_move_imm(inst),
+        0b100..=0b111 => decode_logic_move_imm(inst),
         _ => Ok(A64Inst::Unimplemented(inst)),
     }
 }
@@ -51,15 +51,13 @@ fn decode_add_sub_imm(inst: u32) -> Result<A64Inst> {
     let shift = sh == 1;
 
     // Special case: ADD Xd, SP, #imm or ADD SP, SP, #imm
-    if sf == 1 && op == 0 && s == 0 {
-        if rn == 31 || rd == 31 {
-            return Ok(A64Inst::AddImmSP {
-                rd,
-                rn,
-                imm12,
-                shift,
-            });
-        }
+    if sf == 1 && op == 0 && s == 0 && (rn == 31 || rd == 31) {
+        return Ok(A64Inst::AddImmSP {
+            rd,
+            rn,
+            imm12,
+            shift,
+        });
     }
 
     let is_64 = sf != 0;
