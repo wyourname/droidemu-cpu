@@ -1,38 +1,41 @@
 //! Native x86-64 JIT compiler for DroidEmuCpu (with clean portable fallback on non-x86_64).
 
+#[cfg(feature = "jit")]
 pub mod abi;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod arm32;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 pub mod code_buffer;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod dispatch;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod flags;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod linear;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod link;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod lower_a32;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 pub mod lower_a64;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod memory;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 mod tlb;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 pub mod x64_asm;
 
-use crate::block::{BlockCache, BlockOps, DecodedBlock};
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
+use crate::block::BlockOps;
+use crate::block::{BlockCache, DecodedBlock};
 
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 use abi::{JitHelpers, JitRuntimeCtx, offsets};
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 use code_buffer::CodeBuffer;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 use link::LinkTable;
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 use x64_asm::{Assembler, Reg};
 
 /// Diagnostics for native JIT compilation.
@@ -45,10 +48,10 @@ pub struct JitStats {
     pub native_enabled: bool,
 }
 
-#[cfg(all(target_arch = "x86_64", unix))]
-type EnterJitFn = unsafe extern "C" fn(*mut JitRuntimeCtx, *const u8);
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
+type EnterJitFn = unsafe extern "sysv64" fn(*mut JitRuntimeCtx, *const u8);
 
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 struct SharedTrampolines {
     enter: EnterJitFn,
     exit: *const u8,
@@ -59,24 +62,26 @@ struct SharedTrampolines {
 
 /// Owns the executable code arena, shared entry/exit trampolines, and helper table.
 pub struct JitCompiler {
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     buffer: CodeBuffer,
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     enter_trampoline: Option<EnterJitFn>,
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     helpers: Box<JitHelpers>,
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     links: LinkTable,
     compiled_blocks: u64,
     enabled: bool,
 }
 
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 unsafe impl Send for JitCompiler {}
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 unsafe impl Sync for JitCompiler {}
 
 impl JitCompiler {
     pub fn new(enabled: bool) -> Self {
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
         {
             let mut buffer = CodeBuffer::new();
             let trampolines = enabled
@@ -112,7 +117,7 @@ impl JitCompiler {
                 enabled: enabled && native_ready,
             }
         }
-        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
         {
             let _ = enabled;
             Self {
@@ -128,21 +133,21 @@ impl JitCompiler {
     }
 
     pub(crate) fn cache_full(&self) -> bool {
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
         {
             self.buffer.is_full()
         }
-        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
         {
             false
         }
     }
 
     pub fn stats(&self) -> JitStats {
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
         let (emitted_bytes, reserved_bytes) =
             (self.buffer.emitted_bytes(), self.buffer.reserved_bytes());
-        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
         let (emitted_bytes, reserved_bytes) = (0, 0);
 
         JitStats {
@@ -153,7 +158,7 @@ impl JitCompiler {
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     #[inline(always)]
     pub fn helpers_ptr(&self) -> *const JitHelpers {
         &*self.helpers as *const JitHelpers
@@ -172,7 +177,7 @@ impl JitCompiler {
         if !self.enabled {
             return None;
         }
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
         {
             if let Some((mut code, needs_precise_entry)) = linear::compile(block, cache) {
                 if needs_precise_entry {
@@ -199,14 +204,14 @@ impl JitCompiler {
                 }
             }
         }
-        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
         {
             let _ = (block, cache);
             None
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     fn lower_precise(block: &DecodedBlock) -> Option<Vec<u8>> {
         match &block.ops {
             BlockOps::A64(ops) => Some(lower_a64::compile_a64_block(block, ops)),
@@ -216,11 +221,11 @@ impl JitCompiler {
 
     /// Guard direct links against `until` before entering JIT code.
     pub(crate) fn set_active_until(&mut self, until: u64, cache: &BlockCache) {
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
         {
             self.links.set_active_until(until, cache);
         }
-        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
         {
             let _ = (until, cache);
         }
@@ -228,18 +233,18 @@ impl JitCompiler {
 
     /// Unlink direct block links referencing invalidated guest PCs.
     pub(crate) fn invalidate_pcs(&mut self, pcs: &[u64]) {
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
         {
             self.links.invalidate_pcs(pcs);
         }
-        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
         {
             let _ = pcs;
         }
     }
 
     /// Return the shared entry trampoline function pointer without holding a borrow on `self`.
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     #[inline(always)]
     pub(crate) fn enter_fn(&self) -> EnterJitFn {
         self.enter_trampoline
@@ -254,7 +259,7 @@ impl JitCompiler {
     /// `state` and `host_env` pointers remain live for the duration of the
     /// native execution, and `entry` must be a live code pointer emitted by
     /// this compiler's `CodeBuffer`.
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     #[inline(always)]
     pub unsafe fn enter(&self, ctx: *mut JitRuntimeCtx, entry: *const u8) {
         let enter_fn = self.enter_fn();
@@ -263,7 +268,7 @@ impl JitCompiler {
 
     /// Reset all compiled blocks while re-emitting the shared trampolines.
     pub fn reset(&mut self) {
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
         {
             self.links.clear();
             self.buffer.reset();
@@ -285,15 +290,15 @@ impl JitCompiler {
                 }
             }
         }
-        #[cfg(not(all(target_arch = "x86_64", unix)))]
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
         {
             self.compiled_blocks = 0;
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     fn emit_trampolines(buffer: &mut CodeBuffer) -> Option<SharedTrampolines> {
-        // Shared entry trampoline: extern "C" fn(ctx: RDI, entry: RSI)
+        // Shared entry trampoline: extern "sysv64" fn(ctx: RDI, entry: RSI)
         // Pushes 6 callee-saved registers (48 bytes) + return addr (8 bytes) = 56 bytes.
         // Subtracts 24 bytes so RSP is 16-byte aligned and provides two 64-bit spill slots
         // at [RSP + 0] and [RSP + 8].

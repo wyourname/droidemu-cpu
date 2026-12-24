@@ -179,6 +179,7 @@ fn same_page_loop_preserves_successor_stops_and_invalidation() {
     }
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn dispatch_eviction_recovers_native_chaining_on_reentry() {
     use crate::jit::abi::{DISPATCH_BITS, JitDispatchTable};

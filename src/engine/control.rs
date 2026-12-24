@@ -19,12 +19,14 @@ impl<'a> RunControl<'a> {
     }
 
     /// Address of the shared stop byte consumed by native code.
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     #[inline]
     pub(crate) fn stop_ptr(&self) -> *const u8 {
         self.stop.as_ptr().cast::<u8>().cast_const()
     }
 
     /// Whether this run must return periodically to observe a deadline.
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     #[inline]
     pub(crate) fn has_timeout(&self) -> bool {
         self.timeout.is_some()

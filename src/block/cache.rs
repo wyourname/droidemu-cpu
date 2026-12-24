@@ -128,6 +128,7 @@ impl BlockCache {
     }
 
     /// Inspect a translation without disturbing the execution lookup cache.
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     pub(crate) fn find(&self, key: BlockKey) -> Option<&DecodedBlock> {
         self.by_key.get(&key).map(|&id| self.get(id))
     }

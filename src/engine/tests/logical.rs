@@ -55,7 +55,11 @@ fn shifted_logical_registers_use_the_encoded_width_and_flags() {
             (expected, flags),
             "{word:#x}"
         );
-        if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        if cfg!(all(
+            feature = "jit",
+            target_arch = "x86_64",
+            any(unix, windows)
+        )) {
             assert_eq!(stats.native_instructions, 1, "{word:#x}");
         }
     }

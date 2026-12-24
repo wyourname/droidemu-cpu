@@ -11,7 +11,11 @@ keywords = ["arm", "aarch64", "jit", "emulator", "cpu"]
 categories = ["emulators", "compilers"]
 exclude = [".github/"]
 
+[features]
+default = ["jit"]
+jit = ["dep:libc"]
+
 [dependencies]
-libc = "0.2.181"
+libc = { version = "0.2.181", optional = true }
 log = "0.4.22"
 thiserror = "2.0.17"

@@ -13,7 +13,11 @@ fn engines() -> impl Iterator<Item = ExecutionEngine> {
             enable_jit,
             jit_threshold: 0,
         });
-        if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        if cfg!(all(
+            feature = "jit",
+            target_arch = "x86_64",
+            any(unix, windows)
+        )) {
             assert_eq!(engine.stats().jit.native_enabled, enable_jit);
         }
         engine

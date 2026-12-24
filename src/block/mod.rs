@@ -86,12 +86,15 @@ pub struct DecodedBlock {
     pub ops: BlockOps,
     pub hits: u32,
     /// Entrypoint of the compiled native x86-64 code, if JIT-compiled.
+    #[cfg(feature = "jit")]
     pub jit_entry: Option<*const u8>,
 }
 
 // SAFETY: `jit_entry` points into the Engine's immutable executable arena,
 // and `Engine` is externally synchronized (owned or mutex-guarded).
+#[cfg(feature = "jit")]
 unsafe impl Send for DecodedBlock {}
+#[cfg(feature = "jit")]
 unsafe impl Sync for DecodedBlock {}
 
 impl DecodedBlock {

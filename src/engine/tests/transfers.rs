@@ -14,7 +14,13 @@ fn for_each_tier(mut check: impl FnMut(&mut ExecutionEngine, &FastTestMemory, &m
         });
         check(&mut engine, &mem, &mut state);
         let stats = engine.stats();
-        if enable_jit && cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        if enable_jit
+            && cfg!(all(
+                feature = "jit",
+                target_arch = "x86_64",
+                any(unix, windows)
+            ))
+        {
             assert!(stats.jit_entries > 0, "native path was not exercised");
         } else if !enable_jit {
             assert!(stats.cached_block_runs > 0);
@@ -156,7 +162,8 @@ fn pair_spans_preserve_width_extension_and_register_roles() {
                             }
                             assert_eq!(mem.read_u32(address - 4).unwrap(), 0xa5a5_a5a5);
                             assert_eq!(mem.read_u32(address + bytes * 2).unwrap(), 0x5a5a_5a5a);
-                            if fast_pages && address < END + PAGE_SIZE - 16 {
+                            if cfg!(feature = "jit") && fast_pages && address < END + PAGE_SIZE - 16
+                            {
                                 assert!(
                                     engine
                                         .tlb
@@ -250,7 +257,7 @@ fn code_page_stores_preserve_width_and_writeback() {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn smc_exhausts_native_arena_and_rebuilds_links_across_generations() {
     const ROUNDS: u64 = 8192;

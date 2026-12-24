@@ -3,7 +3,7 @@ use super::*;
 const BASE: u64 = 0x1_0000;
 
 #[test]
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 fn native_counters_exclude_interpreter_helpers_and_faulting_operations() {
     let mem = FastTestMemory::new(BASE, 1, false);
     // RBIT uses the grouped helper, ADD is native, and the last load faults.
@@ -76,7 +76,12 @@ fn native_back_edges_observe_every_budget_boundary_and_materialize_flags() {
             }
             assert_cpu_eq(&state, &reference, "native arithmetic budget");
             assert_eq!(state.thumb_mode, thumb);
-            if cfg!(all(target_arch = "x86_64", target_os = "linux")) && limit >= 3 {
+            if cfg!(all(
+                feature = "jit",
+                target_arch = "x86_64",
+                any(unix, windows)
+            )) && limit >= 3
+            {
                 assert!(
                     engine.stats().jit_entries > before,
                     "{arch:?} thumb={thumb} limit={limit}"

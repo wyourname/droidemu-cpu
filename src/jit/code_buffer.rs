@@ -6,8 +6,44 @@ const CHUNK_SIZE: usize = 2 * 1024 * 1024;
 const CAPACITY: usize = 16 * CHUNK_SIZE;
 const ENTRY_ALIGN: usize = 16;
 
+#[cfg(windows)]
+mod win32 {
+    use core::ffi::c_void;
+
+    pub const MEM_COMMIT: u32 = 0x1000;
+    pub const MEM_RESERVE: u32 = 0x2000;
+    pub const MEM_RELEASE: u32 = 0x8000;
+    pub const PAGE_READWRITE: u32 = 0x04;
+    pub const PAGE_EXECUTE_READ: u32 = 0x20;
+    pub const PAGE_SIZE: usize = 4096;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn VirtualAlloc(
+            lp_address: *mut c_void,
+            dw_size: usize,
+            fl_allocation_type: u32,
+            fl_protect: u32,
+        ) -> *mut c_void;
+        pub fn VirtualProtect(
+            lp_address: *mut c_void,
+            dw_size: usize,
+            fl_new_protect: u32,
+            lpfl_old_protect: *mut u32,
+        ) -> i32;
+        pub fn VirtualFree(lp_address: *mut c_void, dw_size: usize, dw_free_type: u32) -> i32;
+        pub fn FlushInstructionCache(
+            h_process: *mut c_void,
+            lp_base_address: *const c_void,
+            dw_size: usize,
+        ) -> i32;
+        pub fn GetCurrentProcess() -> *mut c_void;
+    }
+}
+
 struct Mapping {
     ptr: *mut u8,
+    #[cfg(unix)]
     len: usize,
 }
 
@@ -15,6 +51,7 @@ struct Mapping {
 unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
 
+#[cfg(unix)]
 impl Mapping {
     fn new(len: usize, prot: i32, flags: i32, fd: i32) -> io::Result<Self> {
         let raw = unsafe { libc::mmap(ptr::null_mut(), len, prot, flags, fd, 0) };
@@ -28,9 +65,37 @@ impl Mapping {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Mapping {
     fn drop(&mut self) {
         unsafe { libc::munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+#[cfg(windows)]
+impl Mapping {
+    fn new(len: usize, protect: u32) -> io::Result<Self> {
+        let raw = unsafe {
+            win32::VirtualAlloc(
+                ptr::null_mut(),
+                len,
+                win32::MEM_COMMIT | win32::MEM_RESERVE,
+                protect,
+            )
+        };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { ptr: raw.cast() })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        unsafe {
+            win32::VirtualFree(self.ptr.cast(), 0, win32::MEM_RELEASE);
+        }
     }
 }
 
@@ -67,6 +132,105 @@ impl Chunk {
             executable: map(libc::PROT_EXEC)?,
             used: 0,
         })
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct Chunk {
+    mapping: Mapping,
+    used: usize,
+    #[cfg(unix)]
+    page_size: usize,
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+impl Chunk {
+    fn allocate() -> io::Result<Self> {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mapping = Mapping::new(
+            CHUNK_SIZE,
+            libc::PROT_READ | libc::PROT_EXEC,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+        )?;
+        Ok(Self {
+            mapping,
+            used: 0,
+            page_size: page as usize,
+        })
+    }
+
+    unsafe fn write_wx(&self, start: usize, bytes: &[u8]) -> io::Result<*const u8> {
+        let page_mask = !(self.page_size - 1);
+        let page_start = start & page_mask;
+        let page_end = (start + bytes.len()).next_multiple_of(self.page_size);
+        let protect_len = page_end - page_start;
+        unsafe {
+            let page_ptr = self.mapping.ptr.add(page_start);
+            if libc::mprotect(
+                page_ptr.cast(),
+                protect_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let dst = self.mapping.ptr.add(start);
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            if libc::mprotect(
+                page_ptr.cast(),
+                protect_len,
+                libc::PROT_READ | libc::PROT_EXEC,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(dst)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Chunk {
+    fn allocate() -> io::Result<Self> {
+        let mapping = Mapping::new(CHUNK_SIZE, win32::PAGE_EXECUTE_READ)?;
+        Ok(Self { mapping, used: 0 })
+    }
+
+    unsafe fn write_wx(&self, start: usize, bytes: &[u8]) -> io::Result<*const u8> {
+        let page_mask = !(win32::PAGE_SIZE - 1);
+        let page_start = start & page_mask;
+        let page_end = (start + bytes.len()).next_multiple_of(win32::PAGE_SIZE);
+        let protect_len = page_end - page_start;
+        let mut old_protect = 0u32;
+        unsafe {
+            let page_ptr = self.mapping.ptr.add(page_start);
+            if win32::VirtualProtect(
+                page_ptr.cast(),
+                protect_len,
+                win32::PAGE_READWRITE,
+                &mut old_protect,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let dst = self.mapping.ptr.add(start);
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            if win32::VirtualProtect(
+                page_ptr.cast(),
+                protect_len,
+                win32::PAGE_EXECUTE_READ,
+                &mut old_protect,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            win32::FlushInstructionCache(win32::GetCurrentProcess(), dst.cast(), bytes.len());
+            Ok(dst)
+        }
     }
 }
 
@@ -110,10 +274,7 @@ impl CodeAllocation {
 }
 
 pub struct CodeBuffer {
-    #[cfg(target_os = "linux")]
     chunks: Vec<Chunk>,
-    #[cfg(not(target_os = "linux"))]
-    mappings: Vec<Mapping>,
     capacity: usize,
     reserved: usize,
     emitted: usize,
@@ -123,10 +284,7 @@ pub struct CodeBuffer {
 impl CodeBuffer {
     pub fn new() -> Self {
         Self {
-            #[cfg(target_os = "linux")]
             chunks: Vec::new(),
-            #[cfg(not(target_os = "linux"))]
-            mappings: Vec::new(),
             capacity: CAPACITY,
             reserved: 0,
             emitted: 0,
@@ -158,9 +316,7 @@ impl CodeBuffer {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn publish(&mut self, bytes: &[u8]) -> io::Result<Option<CodeAllocation>> {
-        let len = bytes.len().next_multiple_of(ENTRY_ALIGN);
+    fn reserve_slot(&mut self, len: usize) -> io::Result<Option<usize>> {
         assert!(
             len <= CHUNK_SIZE,
             "native block exceeds an entire code slab"
@@ -179,6 +335,16 @@ impl CodeBuffer {
         let chunk = self.chunks.last_mut().expect("allocated code slab");
         let start = chunk.used;
         chunk.used += len;
+        Ok(Some(start))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn publish(&mut self, bytes: &[u8]) -> io::Result<Option<CodeAllocation>> {
+        let len = bytes.len().next_multiple_of(ENTRY_ALIGN);
+        let Some(start) = self.reserve_slot(len)? else {
+            return Ok(None);
+        };
+        let chunk = self.chunks.last().expect("allocated code slab");
         // Both views share the same backing bytes. No block is running while
         // emission or reset occurs, and the published entry is always RX.
         unsafe {
@@ -191,48 +357,23 @@ impl CodeBuffer {
 
     #[cfg(not(target_os = "linux"))]
     fn publish(&mut self, bytes: &[u8]) -> io::Result<Option<CodeAllocation>> {
-        // On other Unix hosts seal each allocation once, without reopening
-        // pages that contain already published entry points.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page <= 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let len = bytes.len().next_multiple_of(page as usize);
-        if self.reserved + len > self.capacity {
+        let len = bytes.len().next_multiple_of(ENTRY_ALIGN);
+        let Some(start) = self.reserve_slot(len)? else {
             return Ok(None);
-        }
-        let mapping = Mapping::new(
-            len,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-            -1,
-        )?;
-        let entry = mapping.ptr;
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), entry, bytes.len());
-            if libc::mprotect(entry.cast(), len, libc::PROT_READ | libc::PROT_EXEC) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        self.mappings.push(mapping);
-        self.reserved += len;
-        Ok(Some(CodeAllocation { rx: entry }))
+        };
+        let chunk = self.chunks.last().expect("allocated code slab");
+        // No block executes while emission occurs; only the target page range
+        // transitions RX -> RW -> RX so pages are never simultaneously W+X.
+        let rx = unsafe { chunk.write_wx(start, bytes)? };
+        Ok(Some(CodeAllocation { rx }))
     }
 
     pub fn reset(&mut self) {
-        #[cfg(target_os = "linux")]
-        {
-            self.chunks.truncate(1);
-            if let Some(first) = self.chunks.first_mut() {
-                first.used = 0;
-            }
-            self.reserved = self.chunks.len() * CHUNK_SIZE;
+        self.chunks.truncate(1);
+        if let Some(first) = self.chunks.first_mut() {
+            first.used = 0;
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.mappings.clear();
-            self.reserved = 0;
-        }
+        self.reserved = self.chunks.len() * CHUNK_SIZE;
         self.emitted = 0;
         self.full = false;
     }
@@ -256,10 +397,33 @@ impl Default for CodeBuffer {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn emitted_x64_stub_executes_and_reuses_slab_after_reset() {
+        let mut buffer = CodeBuffer::new();
+        buffer.capacity = CHUNK_SIZE;
+        // mov eax, 42; ret
+        let entry = buffer.emit(&[0xb8, 42, 0, 0, 0, 0xc3]).unwrap();
+        let func: unsafe extern "sysv64" fn() -> u32 = unsafe { std::mem::transmute(entry) };
+        assert_eq!(unsafe { func() }, 42);
+        assert!(buffer.emit(&vec![0x90; CHUNK_SIZE]).is_none());
+        assert!(buffer.is_full());
+
+        buffer.reset();
+        // mov eax, 99; ret
+        let entry2 = buffer.emit(&[0xb8, 99, 0, 0, 0, 0xc3]).unwrap();
+        assert_eq!(entry2, entry);
+        let func2: unsafe extern "sysv64" fn() -> u32 = unsafe { std::mem::transmute(entry2) };
+        assert_eq!(unsafe { func2() }, 99);
+        assert_eq!(buffer.reserved_bytes(), CHUNK_SIZE);
+        assert_eq!(buffer.emitted_bytes(), 6);
+        assert!(!buffer.is_full());
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn executable_alias_is_read_only_and_reused_after_reset() {
         let mut buffer = CodeBuffer::new();

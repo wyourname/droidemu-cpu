@@ -81,6 +81,7 @@ fn translate_a64_block(key: BlockKey, mem: &dyn MemoryCallbacks) -> Result<Decod
         spans_next_page,
         ops: BlockOps::A64(Arc::from(ops)),
         hits: 0,
+        #[cfg(feature = "jit")]
         jit_entry: None,
     })
 }
@@ -180,6 +181,7 @@ fn translate_a32_block(key: BlockKey, mem: &dyn MemoryCallbacks) -> Result<Decod
         spans_next_page,
         ops: BlockOps::A32(Arc::from(ops)),
         hits: 0,
+        #[cfg(feature = "jit")]
         jit_entry: None,
     })
 }

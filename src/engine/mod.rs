@@ -11,15 +11,108 @@ use crate::block::{BlockCache, BlockCacheStats, BlockKey, BlockOps, translate_bl
 use crate::callback::{AddressSpaceId, MemoryCallbacks, SoftTlb};
 use crate::error::CpuError;
 use crate::interp::{ExecResult, GuestArch, exec_a32, exec_a64, step};
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 use crate::jit::abi::{
-    EXIT_BRK, EXIT_CONTINUE, EXIT_FAULT, EXIT_SMC, EXIT_SVC, FastMemAdapter, HostEnv,
-    JitDispatchTable, JitRuntimeCtx,
+    EXIT_BRK, EXIT_CONTINUE, EXIT_FAULT, EXIT_SMC, EXIT_SVC, HostEnv, JitRuntimeCtx,
 };
+#[cfg(feature = "jit")]
+use crate::jit::abi::{FastMemAdapter, JitDispatchTable};
 use crate::jit::{JitCompiler, JitStats};
 use crate::state::CpuState;
 
 const BLOCK_CAPACITY: usize = 16 * 1024;
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 static NEVER_STOP: u8 = 0;
+
+#[cfg(not(feature = "jit"))]
+struct SafeMemAdapter<'a> {
+    mem: &'a dyn MemoryCallbacks,
+    cache: std::cell::RefCell<&'a mut BlockCache>,
+    smc_triggered: std::cell::Cell<bool>,
+}
+
+#[cfg(not(feature = "jit"))]
+impl<'a> SafeMemAdapter<'a> {
+    fn new(mem: &'a dyn MemoryCallbacks, cache: &'a mut BlockCache) -> Self {
+        Self {
+            mem,
+            cache: std::cell::RefCell::new(cache),
+            smc_triggered: std::cell::Cell::new(false),
+        }
+    }
+
+    fn note_write(&self, addr: u64, len: usize) {
+        if !self
+            .cache
+            .borrow_mut()
+            .invalidate_range(addr, len)
+            .is_empty()
+        {
+            self.smc_triggered.set(true);
+        }
+    }
+}
+
+#[cfg(not(feature = "jit"))]
+impl MemoryCallbacks for SafeMemAdapter<'_> {
+    fn read_bytes(&self, addr: u64, buf: &mut [u8]) -> crate::error::Result<()> {
+        self.mem.read_bytes(addr, buf)
+    }
+
+    fn write_bytes(&self, addr: u64, buf: &[u8]) -> crate::error::Result<()> {
+        self.mem.write_bytes(addr, buf)?;
+        self.note_write(addr, buf.len());
+        Ok(())
+    }
+
+    fn fetch_u16(&self, addr: u64) -> crate::error::Result<u16> {
+        self.mem.fetch_u16(addr)
+    }
+
+    fn fetch_u32(&self, addr: u64) -> crate::error::Result<u32> {
+        self.mem.fetch_u32(addr)
+    }
+
+    fn read_u8(&self, addr: u64) -> crate::error::Result<u8> {
+        self.mem.read_u8(addr)
+    }
+
+    fn read_u16(&self, addr: u64) -> crate::error::Result<u16> {
+        self.mem.read_u16(addr)
+    }
+
+    fn read_u32(&self, addr: u64) -> crate::error::Result<u32> {
+        self.mem.read_u32(addr)
+    }
+
+    fn read_u64(&self, addr: u64) -> crate::error::Result<u64> {
+        self.mem.read_u64(addr)
+    }
+
+    fn write_u8(&self, addr: u64, val: u8) -> crate::error::Result<()> {
+        self.mem.write_u8(addr, val)?;
+        self.note_write(addr, 1);
+        Ok(())
+    }
+
+    fn write_u16(&self, addr: u64, val: u16) -> crate::error::Result<()> {
+        self.mem.write_u16(addr, val)?;
+        self.note_write(addr, 2);
+        Ok(())
+    }
+
+    fn write_u32(&self, addr: u64, val: u32) -> crate::error::Result<()> {
+        self.mem.write_u32(addr, val)?;
+        self.note_write(addr, 4);
+        Ok(())
+    }
+
+    fn write_u64(&self, addr: u64, val: u64) -> crate::error::Result<()> {
+        self.mem.write_u64(addr, val)?;
+        self.note_write(addr, 8);
+        Ok(())
+    }
+}
 
 /// Configuration for [`ExecutionEngine`].
 #[derive(Debug, Clone, Copy)]
@@ -75,10 +168,12 @@ pub enum RunExit {
 /// Stateful execution engine owning the translation cache, SoftTLB, native
 /// dispatch table, and x86-64 JIT compiler.
 pub struct ExecutionEngine {
+    #[cfg(feature = "jit")]
     config: EngineConfig,
     address_space: Option<AddressSpaceId>,
     cache: BlockCache,
     tlb: SoftTlb,
+    #[cfg(feature = "jit")]
     dispatch: JitDispatchTable,
     jit: JitCompiler,
     executed_instructions: u64,
@@ -93,10 +188,12 @@ impl ExecutionEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             jit: JitCompiler::new(config.enable_jit),
+            #[cfg(feature = "jit")]
             config,
             address_space: None,
             cache: BlockCache::new(),
             tlb: SoftTlb::new(),
+            #[cfg(feature = "jit")]
             dispatch: JitDispatchTable::new(),
             executed_instructions: 0,
             native_instructions: 0,
@@ -127,6 +224,7 @@ impl ExecutionEngine {
 
     /// Notify a completed external write without evicting unchanged data mappings.
     pub fn notify_write(&mut self, addr: u64, len: usize) {
+        #[cfg(feature = "jit")]
         crate::jit::abi::handle_smc_after_write(
             &mut self.tlb,
             &mut self.cache,
@@ -135,6 +233,12 @@ impl ExecutionEngine {
             addr,
             len,
         );
+        #[cfg(not(feature = "jit"))]
+        {
+            if !self.cache.invalidate_range(addr, len).is_empty() {
+                self.tlb.invalidate_range(addr, len);
+            }
+        }
     }
 
     /// Invalidate cached blocks and SoftTLB entries overlapped by `[addr, addr + len)`.
@@ -143,6 +247,7 @@ impl ExecutionEngine {
             return;
         }
         let removed = self.cache.invalidate_range(addr, len);
+        #[cfg(feature = "jit")]
         for &pc in &removed {
             self.dispatch.invalidate_pc(pc);
         }
@@ -153,6 +258,7 @@ impl ExecutionEngine {
     /// Clear every cached block, native dispatch slot, SoftTLB entry, and JIT code slab.
     pub fn clear_cache(&mut self) {
         self.cache.clear();
+        #[cfg(feature = "jit")]
         self.dispatch.clear();
         self.tlb.flush();
         self.jit.reset();
@@ -241,6 +347,7 @@ impl ExecutionEngine {
             let (block_insns, contains_mid_until, jit_entry) = {
                 // Try once per translation. Unsupported regions remain cached
                 // without re-running the compiler on every interpretation.
+                #[cfg(feature = "jit")]
                 if self.cache.get(block_id).hits == self.config.jit_threshold
                     && self.jit.is_enabled()
                 {
@@ -254,11 +361,11 @@ impl ExecutionEngine {
                 }
                 let block = self.cache.get_mut(block_id);
                 block.hits = block.hits.saturating_add(1);
-                (
-                    block.insn_count(),
-                    block.contains_mid_address(until),
-                    block.jit_entry,
-                )
+                #[cfg(feature = "jit")]
+                let entry = block.jit_entry;
+                #[cfg(not(feature = "jit"))]
+                let entry: Option<*const u8> = None;
+                (block.insn_count(), block.contains_mid_address(until), entry)
             };
 
             let remaining = if max_insns > 0 {
@@ -271,7 +378,7 @@ impl ExecutionEngine {
                 _ if contains_mid_until || remaining < block_insns => {
                     self.step_bounded(state, mem, arch, until, remaining.min(block_insns))
                 }
-                #[cfg(all(target_arch = "x86_64", unix))]
+                #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
                 Some(entry) => {
                     self.dispatch.refresh(self.cache.get(block_id), entry);
                     // Limit just this native entry. The caller's budget spans polls.
@@ -284,7 +391,7 @@ impl ExecutionEngine {
                     let stop_flag = control.map_or(&NEVER_STOP as *const u8, RunControl::stop_ptr);
                     self.run_jit(state, mem, entry, until, budget, stop_flag)
                 }
-                #[cfg(not(all(target_arch = "x86_64", unix)))]
+                #[cfg(not(all(feature = "jit", target_arch = "x86_64", any(unix, windows))))]
                 Some(_) => unreachable!("native JIT unavailable on this host"),
                 None => self.run_cached_block(state, mem, block_id),
             };
@@ -325,7 +432,7 @@ impl ExecutionEngine {
         Ok(id)
     }
 
-    #[cfg(all(target_arch = "x86_64", unix))]
+    #[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
     fn run_jit(
         &mut self,
         state: &mut CpuState,
@@ -408,6 +515,7 @@ impl ExecutionEngine {
             (block.key.pc, block.ops.clone())
         };
 
+        #[cfg(feature = "jit")]
         let adapter = FastMemAdapter::new(
             mem,
             &mut self.tlb,
@@ -415,6 +523,8 @@ impl ExecutionEngine {
             &mut self.dispatch,
             &mut self.jit,
         );
+        #[cfg(not(feature = "jit"))]
+        let adapter = SafeMemAdapter::new(mem, &mut self.cache);
         let mut ran = 0usize;
 
         match ops {
@@ -526,6 +636,7 @@ impl ExecutionEngine {
         until: u64,
         limit: usize,
     ) -> (Option<RunExit>, usize) {
+        #[cfg(feature = "jit")]
         let adapter = FastMemAdapter::new(
             mem,
             &mut self.tlb,
@@ -533,6 +644,8 @@ impl ExecutionEngine {
             &mut self.dispatch,
             &mut self.jit,
         );
+        #[cfg(not(feature = "jit"))]
+        let adapter = SafeMemAdapter::new(mem, &mut self.cache);
         let mut ran = 0usize;
 
         while ran < limit {
@@ -609,7 +722,9 @@ mod tests {
     mod transfers;
 
     use super::*;
-    use crate::callback::{FAST_PERM_EXEC, FAST_PERM_READ, FAST_PERM_WRITE, PAGE_SIZE};
+    #[cfg(feature = "jit")]
+    use crate::callback::FAST_PERM_EXEC;
+    use crate::callback::{FAST_PERM_READ, FAST_PERM_WRITE, PAGE_SIZE};
     use crate::interp;
     use std::cell::RefCell;
 
@@ -618,6 +733,7 @@ mod tests {
     struct FastTestMemory {
         base: u64,
         data: RefCell<Vec<u8>>,
+        #[cfg(feature = "jit")]
         fast_pages: bool,
         space: Option<AddressSpaceId>,
         epoch: std::cell::Cell<u64>,
@@ -625,9 +741,12 @@ mod tests {
 
     impl FastTestMemory {
         fn new(base: u64, pages: usize, fast_pages: bool) -> Self {
+            #[cfg(not(feature = "jit"))]
+            let _ = fast_pages;
             Self {
                 base,
                 data: RefCell::new(vec![0u8; pages * PAGE_SIZE as usize]),
+                #[cfg(feature = "jit")]
                 fast_pages,
                 space: None,
                 epoch: std::cell::Cell::new(1),
@@ -690,13 +809,21 @@ mod tests {
         }
 
         fn translate_fast_page(&self, page_addr: u64) -> Option<(*mut u8, u8)> {
-            if !self.fast_pages {
-                return None;
+            #[cfg(feature = "jit")]
+            {
+                if !self.fast_pages {
+                    return None;
+                }
+                let off = self.checked_offset(page_addr, PAGE_SIZE as usize).ok()?;
+                let mut data = self.data.borrow_mut();
+                let ptr = unsafe { data.as_mut_ptr().add(off) };
+                Some((ptr, FAST_PERM_READ | FAST_PERM_WRITE | FAST_PERM_EXEC))
             }
-            let off = self.checked_offset(page_addr, PAGE_SIZE as usize).ok()?;
-            let mut data = self.data.borrow_mut();
-            let ptr = unsafe { data.as_mut_ptr().add(off) };
-            Some((ptr, FAST_PERM_READ | FAST_PERM_WRITE | FAST_PERM_EXEC))
+            #[cfg(not(feature = "jit"))]
+            {
+                let _ = page_addr;
+                None
+            }
         }
     }
 

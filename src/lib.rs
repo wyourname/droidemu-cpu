@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "jit"), forbid(unsafe_code))]
+
 pub mod block;
 pub mod callback;
 pub mod decoder;

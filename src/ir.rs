@@ -1,6 +1,6 @@
 //! Typed guest operations shared by the interpreter and native code generator.
 
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 pub(crate) mod arithmetic;
 pub mod transfer;
 

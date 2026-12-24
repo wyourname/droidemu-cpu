@@ -1,15 +1,24 @@
 //! Host/guest ABI, inline dispatch table, and slow-path helpers for the x86-64 JIT.
 
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 use std::mem::offset_of;
 
-use crate::block::{A64Op, BlockCache, DecodedBlock};
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+use crate::block::A64Op;
+use crate::block::{BlockCache, DecodedBlock};
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+use crate::callback::SoftTlbEntry;
 use crate::callback::{
-    FAST_PERM_READ, FAST_PERM_WRITE, MemoryCallbacks, PAGE_MASK, PAGE_SIZE, SoftTlb, SoftTlbEntry,
+    FAST_PERM_READ, FAST_PERM_WRITE, MemoryCallbacks, PAGE_MASK, PAGE_SIZE, SoftTlb,
 };
-use crate::error::{CpuError, Result};
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+use crate::error::CpuError;
+use crate::error::Result;
 use crate::interp::GuestArch;
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 use crate::interp::exec_a64::{self, ExecResult};
 use crate::jit::JitCompiler;
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 use crate::state::{CpuState, ExclusiveMonitor};
 
 pub const DISPATCH_BITS: usize = 16;
@@ -152,6 +161,7 @@ impl Default for JitDispatchTable {
 
 /// Rust-side environment borrowed by slow-path JIT helpers for the duration of
 /// one `enter_jit` call.
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 pub struct HostEnv<'a> {
     pub mem: &'a dyn MemoryCallbacks,
     pub tlb: *mut SoftTlb,
@@ -164,6 +174,7 @@ pub struct HostEnv<'a> {
 }
 
 /// Shared runtime context passed in `R12` to every compiled JIT block.
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 #[repr(C)]
 pub struct JitRuntimeCtx {
     pub state: *mut CpuState,
@@ -181,7 +192,8 @@ pub struct JitRuntimeCtx {
     pub stop_flag: *const u8,
 }
 
-/// Table of C-ABI helper entrypoints pinned in `R14`.
+/// Table of SysV64-ABI helper entrypoints pinned in `R14`.
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 #[repr(C)]
 pub struct JitHelpers {
     pub exit_trampoline: *const u8,
@@ -191,22 +203,25 @@ pub struct JitHelpers {
     pub dispatch_a64_committed: *const u8,
     /// Shared A32/Thumb tail dispatch reading already-committed `STATE_PC` and `CTX_EXECUTED`.
     pub dispatch_a32: *const u8,
-    pub read_u8: unsafe extern "C" fn(*mut JitRuntimeCtx, u64) -> u32,
-    pub read_u16: unsafe extern "C" fn(*mut JitRuntimeCtx, u64) -> u32,
-    pub read_u32: unsafe extern "C" fn(*mut JitRuntimeCtx, u64) -> u32,
-    pub read_u64: unsafe extern "C" fn(*mut JitRuntimeCtx, u64) -> u32,
-    pub write_u8: unsafe extern "C" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
-    pub write_u16: unsafe extern "C" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
-    pub write_u32: unsafe extern "C" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
-    pub write_u64: unsafe extern "C" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
-    pub exec_a64_op: unsafe extern "C" fn(*mut JitRuntimeCtx, *const A64Op, u64) -> u32,
-    pub read_sysreg: unsafe extern "C" fn(*mut JitRuntimeCtx, u32) -> u64,
-    pub write_sysreg: unsafe extern "C" fn(*mut JitRuntimeCtx, u32, u64),
+    pub read_u8: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64) -> u32,
+    pub read_u16: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64) -> u32,
+    pub read_u32: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64) -> u32,
+    pub read_u64: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64) -> u32,
+    pub write_u8: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
+    pub write_u16: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
+    pub write_u32: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
+    pub write_u64: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u64, u64) -> u32,
+    pub exec_a64_op: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, *const A64Op, u64) -> u32,
+    pub read_sysreg: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u32) -> u64,
+    pub write_sysreg: unsafe extern "sysv64" fn(*mut JitRuntimeCtx, u32, u64),
 }
 
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 unsafe impl Send for JitHelpers {}
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 unsafe impl Sync for JitHelpers {}
 
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 impl JitHelpers {
     pub fn new(
         exit_trampoline: *const u8,
@@ -235,6 +250,7 @@ impl JitHelpers {
 }
 
 /// Compile-time verified field offsets used by the x86-64 code generator.
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 pub mod offsets {
     use super::*;
 
@@ -537,13 +553,15 @@ impl MemoryCallbacks for FastMemAdapter<'_> {
     }
 }
 
-// ===== C-ABI Slow-Path Helpers Called From JIT Code =====
+// ===== SysV64-ABI Slow-Path Helpers Called From JIT Code =====
 
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 #[inline(always)]
 unsafe fn host_env<'a>(ctx: *mut JitRuntimeCtx) -> &'a mut HostEnv<'a> {
     unsafe { &mut *((*ctx).host_env.cast::<HostEnv<'a>>()) }
 }
 
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 unsafe fn helper_read_impl(
     ctx: *mut JitRuntimeCtx,
     addr: u64,
@@ -572,6 +590,7 @@ unsafe fn helper_read_impl(
     }
 }
 
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 unsafe fn helper_write_impl(
     ctx: *mut JitRuntimeCtx,
     addr: u64,
@@ -605,39 +624,48 @@ unsafe fn helper_write_impl(
     }
 }
 
-unsafe extern "C" fn helper_read_u8(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_read_u8(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
     unsafe { helper_read_impl(ctx, addr, 1, |m, a| m.read_u8(a).map(u64::from)) }
 }
 
-unsafe extern "C" fn helper_read_u16(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_read_u16(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
     unsafe { helper_read_impl(ctx, addr, 2, |m, a| m.read_u16(a).map(u64::from)) }
 }
 
-unsafe extern "C" fn helper_read_u32(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_read_u32(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
     unsafe { helper_read_impl(ctx, addr, 4, |m, a| m.read_u32(a).map(u64::from)) }
 }
 
-unsafe extern "C" fn helper_read_u64(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_read_u64(ctx: *mut JitRuntimeCtx, addr: u64) -> u32 {
     unsafe { helper_read_impl(ctx, addr, 8, |m, a| m.read_u64(a)) }
 }
 
-unsafe extern "C" fn helper_write_u8(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_write_u8(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
     unsafe { helper_write_impl(ctx, addr, 1, |m, a| m.write_u8(a, val as u8)) }
 }
 
-unsafe extern "C" fn helper_write_u16(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_write_u16(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
     unsafe { helper_write_impl(ctx, addr, 2, |m, a| m.write_u16(a, val as u16)) }
 }
 
-unsafe extern "C" fn helper_write_u32(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_write_u32(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
     unsafe { helper_write_impl(ctx, addr, 4, |m, a| m.write_u32(a, val as u32)) }
 }
 
-unsafe extern "C" fn helper_write_u64(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_write_u64(ctx: *mut JitRuntimeCtx, addr: u64, val: u64) -> u32 {
     unsafe { helper_write_impl(ctx, addr, 8, |m, a| m.write_u64(a, val)) }
 }
 
-unsafe extern "C" fn helper_exec_a64_op(
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_exec_a64_op(
     ctx: *mut JitRuntimeCtx,
     op_ptr: *const A64Op,
     pc: u64,
@@ -689,7 +717,8 @@ unsafe extern "C" fn helper_exec_a64_op(
     status
 }
 
-unsafe extern "C" fn helper_read_sysreg(ctx: *mut JitRuntimeCtx, packed: u32) -> u64 {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_read_sysreg(ctx: *mut JitRuntimeCtx, packed: u32) -> u64 {
     let state = unsafe { &*(*ctx).state };
     let o0 = ((packed >> 24) & 0xFF) as u8;
     let op1 = ((packed >> 16) & 0xFF) as u8;
@@ -699,7 +728,8 @@ unsafe extern "C" fn helper_read_sysreg(ctx: *mut JitRuntimeCtx, packed: u32) ->
     state.read_sysreg(o0, op1, crn, crm, op2)
 }
 
-unsafe extern "C" fn helper_write_sysreg(ctx: *mut JitRuntimeCtx, packed: u32, val: u64) {
+#[cfg(all(target_arch = "x86_64", any(unix, windows)))]
+unsafe extern "sysv64" fn helper_write_sysreg(ctx: *mut JitRuntimeCtx, packed: u32, val: u64) {
     let state = unsafe { &mut *(*ctx).state };
     let o0 = ((packed >> 24) & 0xFF) as u8;
     let op1 = ((packed >> 16) & 0xFF) as u8;

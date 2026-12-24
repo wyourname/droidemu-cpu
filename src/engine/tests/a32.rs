@@ -430,7 +430,10 @@ fn arm32_sparse_multiple_transfers_cover_cold_hot_and_page_boundaries() {
                                 }
                                 assert_eq!(mem.read_u32(address - 4).unwrap(), 0xa5a5_a5a5);
                                 assert_eq!(mem.read_u32(address + 12).unwrap(), 0x5a5a_5a5a);
-                                if fast_pages && address < DATA + PAGE_SIZE - 12 {
+                                if cfg!(feature = "jit")
+                                    && fast_pages
+                                    && address < DATA + PAGE_SIZE - 12
+                                {
                                     // The next round hits the whole-span guard, not just native slow code.
                                     assert!(
                                         engine
@@ -500,20 +503,22 @@ fn arm32_multiple_transfer_start_address_wraps_before_tlb_probe() {
                         assert_eq!(state.regs[reg], u64::from(value));
                         assert_eq!(mem.read_u32(address + element as u64 * 4).unwrap(), value);
                     }
-                    assert!(
-                        engine
-                            .tlb
-                            .lookup(
-                                address,
-                                12,
-                                if load {
-                                    FAST_PERM_READ
-                                } else {
-                                    FAST_PERM_WRITE
-                                }
-                            )
-                            .is_some()
-                    );
+                    if cfg!(feature = "jit") {
+                        assert!(
+                            engine
+                                .tlb
+                                .lookup(
+                                    address,
+                                    12,
+                                    if load {
+                                        FAST_PERM_READ
+                                    } else {
+                                        FAST_PERM_WRITE
+                                    }
+                                )
+                                .is_some()
+                        );
+                    }
                 }
                 if enable_jit && engine.stats().jit.native_enabled {
                     assert_eq!(engine.stats().native_instructions, 4);

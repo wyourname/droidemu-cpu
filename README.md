@@ -186,10 +186,10 @@ Measured on Linux x86-64 (`--release`) against **Dynarmic** and **Unicorn**:
   - **3.7%–84.0% faster** than Dynarmic across all 7 workloads (up to **6.2x** faster on short native entrypoints).
   - **13.9%–63.6% faster** than Unicorn across all 7 workloads.
 
-## Platform Support
+## Platform Support & Cargo Features
 
-- **Native JIT (Tier 2)**: Linux `x86_64`.
-- **Cached Block & Direct Interpreter (Tier 0 / Tier 1)**: All Rust targets (portable fallback when Tier 2 is unavailable or disabled via `EngineConfig { enable_jit: false, .. }`).
+- **Native JIT (Tier 2, `jit` feature — enabled by default)**: `x86_64` on **Linux** (dual-mapped `memfd_create` W^X slabs + direct block linking), **macOS / Unix** (`mmap`/`mprotect` W^X slabs), and **Windows** (`VirtualAlloc`/`VirtualProtect` W^X slabs with `extern "sysv64"` ABI).
+- **Pure-Safe Interpreter (`default-features = false`)**: Enables `#![forbid(unsafe_code)]` and drops `libc` completely; runs Tier 0 / Tier 1 cached block interpretation on every Rust target (including ARM64 macOS/Linux and WASM).
 
 ## License
 

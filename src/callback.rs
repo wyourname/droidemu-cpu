@@ -41,11 +41,6 @@ pub struct SoftTlbEntry {
     pub guest_page: u64,
 }
 
-// SAFETY: Host pointers come from the embedder's mapped guest memory, which is
-// synchronized by the embedder's own memory epoch and backend locks.
-unsafe impl Send for SoftTlbEntry {}
-unsafe impl Sync for SoftTlbEntry {}
-
 impl SoftTlbEntry {
     pub const EMPTY: Self = Self {
         read_tag: INVALID_TLB_PAGE,
