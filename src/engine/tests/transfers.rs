@@ -257,7 +257,7 @@ fn code_page_stores_preserve_width_and_writeback() {
     }
 }
 
-#[cfg(all(feature = "jit", target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(feature = "jit", target_arch = "x86_64", any(unix, windows)))]
 #[test]
 fn smc_exhausts_native_arena_and_rebuilds_links_across_generations() {
     const ROUNDS: u64 = 8192;

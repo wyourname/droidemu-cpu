@@ -6,11 +6,9 @@ use std::mem::offset_of;
 #[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 use crate::block::A64Op;
 use crate::block::{BlockCache, DecodedBlock};
+use crate::callback::{FAST_PERM_READ, FAST_PERM_WRITE, MemoryCallbacks, PAGE_MASK, SoftTlb};
 #[cfg(all(target_arch = "x86_64", any(unix, windows)))]
-use crate::callback::SoftTlbEntry;
-use crate::callback::{
-    FAST_PERM_READ, FAST_PERM_WRITE, MemoryCallbacks, PAGE_MASK, PAGE_SIZE, SoftTlb,
-};
+use crate::callback::{PAGE_SIZE, SoftTlbEntry};
 #[cfg(all(target_arch = "x86_64", any(unix, windows)))]
 use crate::error::CpuError;
 use crate::error::Result;

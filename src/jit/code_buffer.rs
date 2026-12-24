@@ -144,6 +144,33 @@ struct Chunk {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
+unsafe fn write_wx_bytes(dst: *mut u8, bytes: &[u8], page_size: usize) -> io::Result<()> {
+    let offset_in_page = (dst as usize) & (page_size - 1);
+    let page_ptr = dst.wrapping_sub(offset_in_page);
+    let protect_len = (offset_in_page + bytes.len()).next_multiple_of(page_size);
+    unsafe {
+        if libc::mprotect(
+            page_ptr.cast(),
+            protect_len,
+            libc::PROT_READ | libc::PROT_WRITE,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+        if libc::mprotect(
+            page_ptr.cast(),
+            protect_len,
+            libc::PROT_READ | libc::PROT_EXEC,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 impl Chunk {
     fn allocate() -> io::Result<Self> {
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -164,33 +191,43 @@ impl Chunk {
     }
 
     unsafe fn write_wx(&self, start: usize, bytes: &[u8]) -> io::Result<*const u8> {
-        let page_mask = !(self.page_size - 1);
-        let page_start = start & page_mask;
-        let page_end = (start + bytes.len()).next_multiple_of(self.page_size);
-        let protect_len = page_end - page_start;
         unsafe {
-            let page_ptr = self.mapping.ptr.add(page_start);
-            if libc::mprotect(
-                page_ptr.cast(),
-                protect_len,
-                libc::PROT_READ | libc::PROT_WRITE,
-            ) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
             let dst = self.mapping.ptr.add(start);
-            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
-            if libc::mprotect(
-                page_ptr.cast(),
-                protect_len,
-                libc::PROT_READ | libc::PROT_EXEC,
-            ) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            write_wx_bytes(dst, bytes, self.page_size)?;
             Ok(dst)
         }
     }
+}
+
+#[cfg(windows)]
+unsafe fn write_wx_bytes(dst: *mut u8, bytes: &[u8]) -> io::Result<()> {
+    let offset_in_page = (dst as usize) & (win32::PAGE_SIZE - 1);
+    let page_ptr = dst.wrapping_sub(offset_in_page);
+    let protect_len = (offset_in_page + bytes.len()).next_multiple_of(win32::PAGE_SIZE);
+    let mut old_protect = 0u32;
+    unsafe {
+        if win32::VirtualProtect(
+            page_ptr.cast(),
+            protect_len,
+            win32::PAGE_READWRITE,
+            &mut old_protect,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+        if win32::VirtualProtect(
+            page_ptr.cast(),
+            protect_len,
+            win32::PAGE_EXECUTE_READ,
+            &mut old_protect,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        win32::FlushInstructionCache(win32::GetCurrentProcess(), dst.cast(), bytes.len());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -201,46 +238,24 @@ impl Chunk {
     }
 
     unsafe fn write_wx(&self, start: usize, bytes: &[u8]) -> io::Result<*const u8> {
-        let page_mask = !(win32::PAGE_SIZE - 1);
-        let page_start = start & page_mask;
-        let page_end = (start + bytes.len()).next_multiple_of(win32::PAGE_SIZE);
-        let protect_len = page_end - page_start;
-        let mut old_protect = 0u32;
         unsafe {
-            let page_ptr = self.mapping.ptr.add(page_start);
-            if win32::VirtualProtect(
-                page_ptr.cast(),
-                protect_len,
-                win32::PAGE_READWRITE,
-                &mut old_protect,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
             let dst = self.mapping.ptr.add(start);
-            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
-            if win32::VirtualProtect(
-                page_ptr.cast(),
-                protect_len,
-                win32::PAGE_EXECUTE_READ,
-                &mut old_protect,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            win32::FlushInstructionCache(win32::GetCurrentProcess(), dst.cast(), bytes.len());
+            write_wx_bytes(dst, bytes)?;
             Ok(dst)
         }
     }
 }
 
-/// Published allocation inside [`CodeBuffer`], pairing its executable entry
-/// pointer with its W^X-separated writable alias on Linux for safe rel32 patching.
+/// Published allocation inside [`CodeBuffer`], supporting W^X-safe `jmp rel32`
+/// patching across Linux (dual-mapped RW/RX alias), non-Linux Unix (`mprotect`),
+/// and Windows (`VirtualProtect` + `FlushInstructionCache`).
 #[derive(Clone, Copy)]
 pub(crate) struct CodeAllocation {
     pub rx: *const u8,
     #[cfg(target_os = "linux")]
     rw: *mut u8,
+    #[cfg(all(unix, not(target_os = "linux")))]
+    page_size: usize,
 }
 
 unsafe impl Send for CodeAllocation {}
@@ -249,26 +264,30 @@ unsafe impl Sync for CodeAllocation {}
 impl CodeAllocation {
     /// Patch a 5-byte `jmp rel32` (`0xE9 <rel32>`) at `site_offset` so it jumps
     /// directly to `target_rx`. Returns `false` if the target is outside `i32`
-    /// displacement range or this host does not use dual-mapped W^X slabs.
+    /// displacement range or the host refuses to transition page permissions.
     #[inline]
     pub(crate) unsafe fn patch_jmp_rel32(self, site_offset: usize, target_rx: *const u8) -> bool {
+        let next_rx = (self.rx as usize).wrapping_add(site_offset + 5);
+        let rel = (target_rx as isize).wrapping_sub(next_rx as isize);
+        let Ok(rel32) = i32::try_from(rel) else {
+            return false;
+        };
+        let bytes = rel32.to_le_bytes();
         #[cfg(target_os = "linux")]
-        {
-            let next_rx = (self.rx as usize).wrapping_add(site_offset + 5);
-            let rel = (target_rx as isize).wrapping_sub(next_rx as isize);
-            let Ok(rel32) = i32::try_from(rel) else {
-                return false;
-            };
-            unsafe {
-                let disp = self.rw.add(site_offset + 1);
-                ptr::copy_nonoverlapping(rel32.to_le_bytes().as_ptr(), disp, 4);
-            }
+        unsafe {
+            let disp = self.rw.add(site_offset + 1);
+            ptr::copy_nonoverlapping(bytes.as_ptr(), disp, 4);
             true
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (site_offset, target_rx);
-            false
+        #[cfg(all(unix, not(target_os = "linux")))]
+        unsafe {
+            let disp = self.rx.cast_mut().add(site_offset + 1);
+            write_wx_bytes(disp, &bytes, self.page_size).is_ok()
+        }
+        #[cfg(windows)]
+        unsafe {
+            let disp = self.rx.cast_mut().add(site_offset + 1);
+            write_wx_bytes(disp, &bytes).is_ok()
         }
     }
 }
@@ -365,7 +384,11 @@ impl CodeBuffer {
         // No block executes while emission occurs; only the target page range
         // transitions RX -> RW -> RX so pages are never simultaneously W+X.
         let rx = unsafe { chunk.write_wx(start, bytes)? };
-        Ok(Some(CodeAllocation { rx }))
+        Ok(Some(CodeAllocation {
+            rx,
+            #[cfg(unix)]
+            page_size: chunk.page_size,
+        }))
     }
 
     pub fn reset(&mut self) {
