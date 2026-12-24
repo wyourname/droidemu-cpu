@@ -357,8 +357,8 @@ fn neon_a64_simd_operations_match_interpreter_natively() {
     state.regs[4] = 0xab;
     for (i, slot) in state.vregs.iter_mut().enumerate() {
         *slot = [
-            0x0123_4567_89ab_cdefu64.wrapping_add((i as u64) * 0x1111_2222_3333_4444),
-            0xfedc_ba98_7654_3210u64.wrapping_sub((i as u64) * 0x0102_0304_0506_0708),
+            0x0123_4567_89ab_cdefu64.wrapping_add((i as u64).wrapping_mul(0x1111_2222_3333_4444)),
+            0xfedc_ba98_7654_3210u64.wrapping_sub((i as u64).wrapping_mul(0x0102_0304_0506_0708)),
         ];
     }
     assert_a64_native_parity(&code, state);
