@@ -1,0 +1,17 @@
+[package]
+name = "droidemu-cpu"
+version = "0.1.0"
+edition = "2024"
+authors = ["wyourname"]
+description = "Pure-Rust high-performance ARM32/Thumb and AArch64 CPU execution and x86-64 JIT engine"
+license-file = "LICENSE"
+repository = "https://github.com/wyourname/droidemu-cpu"
+readme = "README.md"
+keywords = ["arm", "aarch64", "jit", "emulator", "cpu"]
+categories = ["emulators", "compilers"]
+exclude = [".github/"]
+
+[dependencies]
+libc = "0.2.181"
+log = "0.4.22"
+thiserror = "2.0.17"
