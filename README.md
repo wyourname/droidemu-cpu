@@ -4,9 +4,19 @@
 
 A pure-Rust, zero-FFI **AArch64 / ARM32 / Thumb** CPU execution engine and **x86-64 JIT compiler** built for high-throughput Android native emulation, binary analysis, and dynamic instrumentation.
 
+## Version 0.3
+
+Version 0.3 expands user-mode instruction coverage and fixes floating-point,
+Thumb Carry, ARM32 DSP and A64 SIMD semantics. It contains source-breaking
+changes to public decoded instruction enums and `CpuState`; see the
+[release notes and migration guide](CHANGELOG.md#030---2026-12-30) before updating
+from 0.2. It does not claim complete Arm ISA or full-system emulation.
+
 ## Highlights
 
-- **Pure Rust, Zero C/C++ FFI**: Only depends on `libc`, `log`, and `thiserror` — no CMake, no Unicorn/QEMU C builds, no Dynarmic C++ toolchain.
+- **Pure Rust, Lightweight Dependencies**: Only depends on `libc`, `log`, and `thiserror`. The CPU engine builds with the Rust toolchain, without a C/C++ build pipeline; interpreter-only builds also omit `libc` and forbid unsafe code.
+- **Embedding-Friendly Execution**: Typed memory callbacks, explicit execution control, context snapshots and inspectable engine statistics make the interpreter and JIT practical building blocks for native emulation and instrumentation.
+- **Reproducible Architecture Validation**: Fixed instruction encodings, independent result expectations and cold/hot execution tests validate the covered register, memory and status semantics.
 - **3-Tier Hybrid Execution Engine**:
   - **Tier 0**: Precise single-instruction interpreter (`interp::step`) for single-stepping, hooks, and exact fault/SMC semantics.
   - **Tier 1**: Cached basic-block interpreter with pre-decoded/classified ops and `SoftTlb`.
@@ -14,11 +24,11 @@ A pure-Rust, zero-FFI **AArch64 / ARM32 / Thumb** CPU execution engine and **x86
 - **JIT Optimizations**:
   - **Cross-Platform W^X `CodeBuffer`**: Linux dual-mapped `memfd_create` RW/RX slabs (zero per-block `mprotect`), macOS/Unix `mmap`/`mprotect` W^X slabs, and Windows `VirtualAlloc`/`VirtualProtect` + `FlushInstructionCache` slabs, bounded at 32 MiB.
   - **65K Folded `JitDispatchTable`**: Mode-aware direct-mapped native tail dispatch.
-  - **Direct A64 Block Linking (`LinkTable`)**: Patchable 5-byte `jmp rel32` direct chaining across static successors on Linux, macOS, and Windows with precise `until` / SMC unlinking.
+  - **Direct A64 Block Linking (`LinkTable`)**: Patchable 5-byte `jmp rel32` direct chaining across static successors on Linux, macOS, and Windows with precise `until` / SMC unlinking. Conditional branches outside register-resident loops use the linkable lowerer so both static successors can bypass shared dispatch.
   - **Write-Back Register Cache (`RegCache`)**: 5-slot host register cache (`R15`, `R8..R11`) eliminating redundant `CpuState` spills inside basic blocks.
   - **Live-EFLAGS `B.cond` Fusion**: Fuses flag-setting ALU ops directly into x86 conditional jumps without materializing `NZCV`.
   - **Register-Resident Linear Loop Compiler**: Compiles hot A64/A32/Thumb scalar & memory loops (including A32 `BlockTransfer`) with hoisted TLB checks.
-  - **Native Scalar FP, NEON SIMD, Bitops & Atomics**: Baseline-SSE2 x86-64 lowering for A64 scalar bitops (`RBIT`/`REV16`/`CLS`), scalar FP arithmetic/conversions/comparisons/FMA (`FCMP`/`FCSEL`/`FMADD`/`FCVT`/`SCVTF`/`UCVTF`/`FCVTZS`/`FCVTZU`), core NEON SIMD ops (bitwise, `MOVI`/`FMOVI`, vector ALU/FP/cmp, lane insert/extract/dup, `EXT`/`ZIP`/`UZP`/`REV`, shifts/widening shifts), `LDAR`/`STLR`, `LDXR`/`STXR`/`CLREX`, and LSE atomics, plus full interpreter parity for extended NEON and AES/SHA1/SHA256.
+  - **Native Scalar FP, NEON SIMD, Bitops & Atomics**: Baseline-SSE2 x86-64 lowering for A64 scalar bitops (`RBIT`/`REV16`/`CLS`), scalar FP arithmetic/comparisons/selections, core NEON SIMD operations, `LDAR`/`STLR`, `LDXR`/`STXR`/`CLREX`, and LSE atomics. Fused scalar operations use a single-rounding helper; FP conversions and integral rounding share the precise interpreter semantics, with a native exact W32-to-D64 conversion path.
   - **Memory Epoch & SMC Coherence**: Epoch-tracked `SoftTlb` flushes without evicting the code cache; write-protected translated code pages trap self-modifying stores cleanly.
 
 ## Architecture Overview
@@ -30,6 +40,7 @@ src/
 ├── error.rs            # CpuError and Result
 ├── state/              # #[repr(C)] CpuState, CpuContext, NZCV flags, EL0 sysregs
 ├── decoder/            # AArch64, ARM32, Thumb-16, and Thumb-32 instruction decoders
+├── fp.rs               # Host-independent S/D conversion and integral-rounding semantics
 ├── block/              # Basic-block translation, classification, L1/L2 BlockCache
 ├── interp/             # Tier-0/Tier-1 A64 & A32/Thumb interpreters + AES/SHA1/SHA256
 ├── ir/                 # Linear integer region & typed transfer analysis
@@ -43,7 +54,7 @@ Add `droidemu-cpu` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-droidemu-cpu = "0.2"
+droidemu-cpu = "0.3"
 ```
 
 Run an AArch64 loop with `ExecutionEngine` and a flat fast-page memory provider (see [`examples/a64_sum.rs`](examples/a64_sum.rs)):
@@ -177,14 +188,25 @@ Run the example:
 cargo run --release --example a64_sum
 ```
 
-## Benchmarks
+## Selected instruction coverage
 
-Measured on Linux x86-64 (`--release`) against **Dynarmic** and **Unicorn**:
+- A64 scalar `FCVT{NS,NU,AS,AU,PS,PU,MS,MU,ZS,ZU}` supports S/D sources and signed/unsigned W/X destinations. `SCVTF`/`UCVTF`, S/D precision conversion, and `FRINT{N,P,M,Z,A,I,X}` share bit-level rounding, special-value and cumulative-status handling.
+- This conversion model covers baseline `FPCR.RMode`, `FZ` and `DN`, with `AH=0`, `FIZ=0` and effective exception enables zero. It does not implement exception traps, AFP alternate handling, FP16 or SVE. General floating-point arithmetic and comparison instructions are not covered by a claim of complete FPCR/FPSR conformance.
+- A32 and Thumb-32 structure transfers include Multiple, Duplicate and SingleLane forms. Single-lane `VLD1..4`/`VST1..4` handles 8/16/32-bit elements, retained neighboring lanes and post-index writeback. Alignment hints retain the existing execution policy; decoding a hint is not a claim of alignment-fault emulation.
+- A64 `SADDLV`/`UADDLV` supports the five legal widening-sum arrangements and clears the unused destination lanes. A32 CPSR snapshots preserve Q, GE and control bits alongside the live NZCV, Thumb and IT state; this does not add banked-register or privileged-mode emulation.
+- A32 and Thumb-2 implement all 36 packed `ADD8`/`SUB8`/`ADD16`/`SUB16`/`ASX`/`SAX` combinations. Ordinary forms produce GE bits for `SEL`; halving and packed saturating forms preserve GE and Q. Scalar `QADD`/`QSUB`/`QDADD`/`QDSUB`, `SSAT`/`USAT` and their halfword forms accumulate Q on saturation.
+- Both encodings support `BFI`/`BFC`/`SBFX`/`UBFX` including 32-bit fields, `PKHBT`/`PKHTB`, `SMMUL`/`SMUAD`/`SMUSD`, `SDIV`/`UDIV` and `USAD8`/`USADA8`. The register media operations use the interpreter when native lowering is unavailable. This is user-mode coverage, not a complete Arm ISA implementation.
+- ARM and Thumb data processing distinguish immediate shifts from register-count shifts, including low-byte counts, RRX input Carry and shift Carry-out. Logical operations preserve V, multiply flag updates preserve C/V, and ADC/SBC/RSC use the incoming Carry independently of the shifter. Thumb modified-immediate expansion retains its own Carry metadata; ORN and IT-controlled register shifts use the same execution semantics. A32 register-offset addressing wraps at 32 bits in both interpreted and native paths.
+- A32/Thumb DSP includes signed halfword and word-halfword multiply/accumulate, dual multiply with exchange, long accumulation, and high-word multiply/add/subtract with rounding. Each instruction preserves or accumulates Q as specified; long accumulators wrap at 64 bits and read their input words as 32-bit values. ARMv7 DSP encodings with invalid PC/SP operands and overlapping long destinations are rejected at decode.
+- A64 integer SIMD includes full-register `TBL`/`TBX` tables (one to four registers, including register-number wrap), `EXT`/`ZIP`/`UZP`/`TRN`, integer across-lane reductions, vector/scalar `ADDP`, pairwise integer min/max and `S/UADDLP`/`S/UADALP`. Tests check full destination-lane clearing, aliases, overflow truncation and reserved encodings; this does not imply full floating-point SIMD or optional-extension coverage.
 
-- **Microbenchmarks** (15 A64 / ARM32 / Thumb arithmetic, memory, control-flow, and FP workloads): **1.33x–5.02x** higher throughput than Dynarmic with `0.0000%` warm fallback rate.
-- **Real-world Android ARM64 native signing & runtime workloads** (7 production Android `.so` suites inside DroidEmu):
-  - **3.7%–84.0% faster** than Dynarmic across all 7 workloads (up to **6.2x** faster on short native entrypoints).
-  - **13.9%–63.6% faster** than Unicorn across all 7 workloads.
+## Measuring performance
+
+Report cold execution separately from warmed execution, and distinguish plain execution, runtime event observers, and low-level code/memory hooks. Use identical inputs, guest time/entropy controls and build profiles, validate the result, then collect repeated samples rather than treating one successful run as a throughput claim.
+
+`EngineStats` provides retired, native and JIT-helper instruction counts, native entries, cached-block runs and capacity resets. For two snapshots from the same engine, the remaining tiered-interpreter count is `executed - native - helper`; a helper count is not the number of JNI, SVC or memory slow-path calls. Compilation/arena snapshots can reset and should not be blindly subtracted as cumulative counters.
+
+Embedding backends may run hook-only stepping outside `ExecutionEngine`; those instructions are not counted here. Consequently zero engine-counter deltas in an instrumented run do not prove zero guest execution or a zero fallback rate. Historical throughput figures from older lowering implementations are not guarantees for this working tree.
 
 ## Platform Support & Cargo Features
 

@@ -67,6 +67,18 @@ fn decode_fp_data_proc(inst: u32) -> A64Inst {
         let fp_is_64 = is_64;
         let same_width = (int_width == Width::W64) == fp_is_64;
         return match (inst >> 16) & 31 {
+            0b00_000 => A64Inst::Fcvtns {
+                rd,
+                rn,
+                int_width,
+                fp_is_64,
+            },
+            0b00_001 => A64Inst::Fcvtnu {
+                rd,
+                rn,
+                int_width,
+                fp_is_64,
+            },
             0b00_010 => A64Inst::Scvtf {
                 rd,
                 rn,
@@ -93,6 +105,30 @@ fn decode_fp_data_proc(inst: u32) -> A64Inst {
             },
             0b00_110 if same_width => A64Inst::FmovToGp { rd, rn, is_64 },
             0b00_111 if same_width => A64Inst::FmovFromGp { rd, rn, is_64 },
+            0b01_000 => A64Inst::Fcvtps {
+                rd,
+                rn,
+                int_width,
+                fp_is_64,
+            },
+            0b01_001 => A64Inst::Fcvtpu {
+                rd,
+                rn,
+                int_width,
+                fp_is_64,
+            },
+            0b10_000 => A64Inst::Fcvtms {
+                rd,
+                rn,
+                int_width,
+                fp_is_64,
+            },
+            0b10_001 => A64Inst::Fcvtmu {
+                rd,
+                rn,
+                int_width,
+                fp_is_64,
+            },
             0b11_000 => A64Inst::Fcvtzs {
                 rd,
                 rn,
@@ -324,10 +360,26 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
         return Ok(decode_simd_three_same(inst, q, u, size, rd, rn, rm));
     }
 
+    // TBL/TBX always read full 128-bit table registers. Q only selects the
+    // number of index/result bytes; len is bits[14:13] and op is bit[12].
+    if inst & 0xBF20_8C00 == 0x0E00_0000 {
+        if size != 0 {
+            return Ok(A64Inst::Unimplemented(inst));
+        }
+        return Ok(A64Inst::SimdTbl {
+            rd,
+            rn,
+            rm,
+            q,
+            len: ((inst >> 13) & 3) as u8,
+            is_tbx: inst & (1 << 12) != 0,
+        });
+    }
+
     // EXT (extract from the concatenation of two vector registers).
     if inst & 0xBF20_0400 == 0x2E00_0000 {
         let imm4 = ((inst >> 11) & 0xF) as u8;
-        if (q == 0 && imm4 >= 8) || (q == 1 && imm4 >= 16) {
+        if size != 0 || inst & (1 << 15) != 0 || (q == 0 && imm4 >= 8) {
             return Ok(A64Inst::Unimplemented(inst));
         }
         return Ok(A64Inst::SimdExt {
@@ -342,6 +394,9 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
     // ZIP/UZP/TRN vector permutations. bits[14:12] encode both the
     // operation and whether the lower or upper half is selected.
     if inst & 0xBF20_8C00 == 0x0E00_0800 {
+        if size == 3 && q == 0 {
+            return Ok(A64Inst::Unimplemented(inst));
+        }
         let op = ((inst >> 12) & 0x7) as u8;
         let part = if op & 0b100 == 0 { 1 } else { 2 };
         return Ok(match op & 0b011 {
@@ -373,6 +428,12 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
         });
     }
 
+    // Only table lookup, EXT and permutations occupy this class. Do not let
+    // its unallocated encodings reach the legacy broad integer fallback tables.
+    if inst & 0x9F20_0400 == 0x0E00_0000 {
+        return Ok(A64Inst::Unimplemented(inst));
+    }
+
     // Advanced SIMD scalar SCVTF/UCVTF: 0 1 U 11110 0 sz 10000 11101 10 Rn Rd
     if inst & 0xDFBF_FC00 == 0x5E21_D800 {
         return Ok(A64Inst::ScalarSimdCvtf {
@@ -391,6 +452,40 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
             rm,
             is_64: ((inst >> 22) & 1) != 0,
         });
+    }
+
+    // Integer across-lane reductions share one class, with bit[16] part of
+    // the opcode rather than an integer/FP selector. Keep FP opcodes separate.
+    if inst & 0x9F3E_0C00 == 0x0E30_0800 {
+        let opcode = ((inst >> 12) & 31) as u8;
+        if matches!(opcode, 0b00011 | 0b01010 | 0b11010 | 0b11011) {
+            if size == 3 || (size == 2 && q == 0) {
+                return Ok(A64Inst::Unimplemented(inst));
+            }
+            return Ok(match (u, opcode) {
+                (_, 0b00011) => A64Inst::SimdAddlv {
+                    rd,
+                    rn,
+                    q,
+                    size,
+                    unsigned: u != 0,
+                },
+                (0, 0b01010) => A64Inst::SimdSmaxv { rd, rn, q, size },
+                (1, 0b01010) => A64Inst::SimdUmaxv { rd, rn, q, size },
+                (0, 0b11010) => A64Inst::SimdSminv { rd, rn, q, size },
+                (1, 0b11010) => A64Inst::SimdUminv { rd, rn, q, size },
+                (0, 0b11011) => A64Inst::SimdAddv { rd, rn, q, size },
+                _ => A64Inst::Unimplemented(inst),
+            });
+        }
+    }
+
+    // Scalar integer ADDP consumes both D lanes of Vn and clears Vd[127:64].
+    if inst & 0xFF3F_FC00 == 0x5E31_B800 {
+        if size != 3 {
+            return Ok(A64Inst::Unimplemented(inst));
+        }
+        return Ok(A64Inst::SimdAddpScalar { rd, rn });
     }
 
     // Advanced SIMD two-register miscellaneous operations: bits[21:17]=10000,
@@ -629,6 +724,7 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
                         q: out_q,
                         size: elem_size,
                         imm: lshift,
+                        scalar: is_scalar_shift_imm,
                     })
                 }
                 // SQSHL / UQSHL (opcode=0b01110)
@@ -639,6 +735,7 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
                         q: out_q,
                         size: elem_size,
                         imm: lshift,
+                        scalar: is_scalar_shift_imm,
                     })
                 }
                 (1, 0b01110) if !(is_vec_shift_imm && q == 0 && elem_size == 3) => {
@@ -648,6 +745,7 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
                         q: out_q,
                         size: elem_size,
                         imm: lshift,
+                        scalar: is_scalar_shift_imm,
                     })
                 }
                 // SSHLL / USHLL (vector only, opcode=0b10100, elem_size <= 2)
@@ -668,21 +766,6 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
                 _ => Ok(A64Inst::Unimplemented(inst)),
             };
         }
-    }
-
-    // TBL/TBX: bit[21]=0, bit[10]=0, bits[15:14]=00
-    // Distinguished from three-same by bits[15:14]=00 (three-same has bits[15:14]=10)
-    if bit_21 == 0 && bit_10 == 0 && ((inst >> 14) & 0x3) == 0b00 {
-        let len = ((inst >> 13) & 0x3) as u8;
-        let op = (inst >> 4) & 1;
-        return Ok(A64Inst::SimdTbl {
-            rd,
-            rn,
-            rm,
-            q,
-            len,
-            is_tbx: op == 1,
-        });
     }
 
     // Three-same: bit[21]=0, bit[10]=0
@@ -1052,15 +1135,8 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
                     _ => Ok(A64Inst::Unimplemented(inst)),
                 };
             }
-            // Integer reductions
-            return match full5 {
-                0b0011011 => Ok(A64Inst::SimdAddv { rd, rn, q, size }),
-                0b0011000 => Ok(A64Inst::SimdSmaxv { rd, rn, q, size }),
-                0b0101100 => Ok(A64Inst::SimdUmaxv { rd, rn, q, size }),
-                0b0011001 => Ok(A64Inst::SimdSminv { rd, rn, q, size }),
-                0b0101101 => Ok(A64Inst::SimdUminv { rd, rn, q, size }),
-                _ => Ok(A64Inst::Unimplemented(inst)),
-            };
+            // Integer reductions were decoded with their complete class above.
+            return Ok(A64Inst::Unimplemented(inst));
         }
 
         // FP two-reg misc (bit[16]=0, fp_opcode at [21:16])
@@ -1311,14 +1387,6 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
         // Integer pairwise operations and saturating arithmetic (bit[16]=1)
         let full_op = (u << 5) | (opcode as u32);
         return match full_op {
-            // ADDP (integer pairwise, size=11)
-            0b010111 => Ok(A64Inst::SimdAddp {
-                rd,
-                rn,
-                rm,
-                q,
-                size,
-            }),
             // SQADD
             0b000000 => Ok(A64Inst::SimdSqadd {
                 rd,
@@ -1508,6 +1576,14 @@ fn decode_simd(inst: u32) -> Result<A64Inst> {
 fn decode_simd_two_reg_misc(inst: u32, q: u8, u: u32, size: u8, rd: u8, rn: u8) -> A64Inst {
     let opcode = ((inst >> 12) & 0x1F) as u8;
     match (u, opcode) {
+        (_, 0b00010 | 0b00110) if size <= 2 => A64Inst::SimdAddlp {
+            rd,
+            rn,
+            q,
+            size,
+            unsigned: u != 0,
+            accumulate: opcode == 0b00110,
+        },
         (0, 0b00000) => A64Inst::SimdRev {
             rd,
             rn,
@@ -1602,6 +1678,22 @@ fn decode_simd_three_same(inst: u32, q: u8, u: u32, size: u8, rd: u8, rn: u8, rm
     let fp_size = size & 1;
     let fp_op = size >> 1;
     match (u, opcode) {
+        (0, 0b10111) if size != 3 || q == 1 => A64Inst::SimdAddp {
+            rd,
+            rn,
+            rm,
+            q,
+            size,
+        },
+        (_, 0b10100 | 0b10101) if size <= 2 => A64Inst::SimdMinmaxp {
+            rd,
+            rn,
+            rm,
+            q,
+            size,
+            unsigned: u != 0,
+            is_max: opcode == 0b10100,
+        },
         (0, 0b00110) => A64Inst::SimdCmgt {
             rd,
             rn,

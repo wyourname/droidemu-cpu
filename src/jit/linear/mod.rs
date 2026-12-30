@@ -6,6 +6,7 @@ use super::abi::{EXIT_SVC, offsets};
 use super::x64_asm::{Assembler, Cond, Reg};
 use crate::block::{BlockCache, DecodedBlock};
 use crate::callback::PAGE_SIZE;
+use crate::interp::GuestArch;
 use crate::ir::arithmetic::{
     Arithmetic, Binary, Exit, Instruction, MemoryWindow, Operand, Operation,
 };
@@ -236,6 +237,13 @@ fn emit_body(
 /// They occur before any register assignment, guest effect or retirement.
 pub(super) fn compile(block: &DecodedBlock, cache: Option<&BlockCache>) -> Option<(Vec<u8>, bool)> {
     let (mut region, tail) = frontend::translate(block, cache)?;
+    let back_edge = match region.exit {
+        Exit::Branch { target, .. } if target == block.start_pc() => true,
+        // Outside resident loops, the A64 lowerer can link both static successors
+        // directly instead of dispatching on every conditional exit.
+        Exit::Branch { .. } if block.key.arch == GuestArch::AArch64 => return None,
+        _ => false,
+    };
     let plan = region.optimize()?;
     let regs = Allocation::plan(&plan)?;
     let mut a = Assembler::with_capacity(192 + region.body.len() * 12);
@@ -258,8 +266,6 @@ pub(super) fn compile(block: &DecodedBlock, cache: Option<&BlockCache>) -> Optio
     if let Some(window) = &plan.memory {
         guard_memory(&mut a, window, retry);
     }
-    let back_edge =
-        matches!(region.exit, Exit::Branch { target, .. } if target == block.start_pc());
     // Repeated iterations may change the base or the pointed-to span, so a
     // loop is resident only when the net writeback is zero and base is stable.
     if back_edge

@@ -771,3 +771,507 @@ fn arm32_signed_loads_zero_extend_32bit_result_across_tiers() {
         }
     }
 }
+
+#[test]
+fn single_lane_structures_preserve_neighbors_on_unaligned_and_cross_page_accesses() {
+    // VLD4.8 {d0-d3[0]}, VLD4.16 {d4,d6,d8,d10[2]}, VLD4.32 {d4,d6,d8,d10[1]}.
+    // Every encoding has [r1]! and no alignment hint; clearing L selects VST4.
+    for (arm, thumb, vd, stride, element_bytes, lane) in [
+        (0xf4a1_030du32, 0xf9a1_030d, 0, 1, 1, 0),
+        (0xf4a1_47ad, 0xf9a1_47ad, 4, 2, 2, 2),
+        (0xf4a1_4bcd, 0xf9a1_4bcd, 4, 2, 4, 1),
+    ] {
+        for (thumb_mode, load) in [(false, true), (false, false), (true, true), (true, false)] {
+            let encoding = if thumb_mode { thumb } else { arm };
+            let encoding = if load {
+                encoding
+            } else {
+                encoding & !(1 << 21)
+            };
+            for (enable_jit, fast_pages) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut mem = FastTestMemory::new(BASE, 3, fast_pages);
+                mem.space = Some(AddressSpaceId::fresh());
+                if thumb_mode {
+                    mem.write_raw(BASE, &((encoding >> 16) as u16).to_le_bytes());
+                    mem.write_raw(BASE + 2, &(encoding as u16).to_le_bytes());
+                    mem.write_raw(BASE + 4, &0xdf42u16.to_le_bytes());
+                } else {
+                    mem.write_words(BASE, &[encoding, 0xef00_0042]);
+                }
+                let mut engine = ExecutionEngine::new(EngineConfig {
+                    enable_jit,
+                    jit_threshold: 0,
+                });
+                let transfer_size = 4 * element_bytes;
+                let payload = (1..=transfer_size as u8).collect::<Vec<_>>();
+                for address in [DATA + 3, DATA + PAGE_SIZE - 3] {
+                    for _ in 0..2 {
+                        mem.write_raw(address - 1, &[0xa5; 18]);
+                        if load {
+                            mem.write_raw(address, &payload);
+                        }
+                        let mut expected_memory = mem.snapshot();
+                        let mut state = CpuState {
+                            pc: BASE,
+                            thumb_mode,
+                            sp: 0x9000,
+                            nzcv: 0xa000_0000,
+                            fpcr: 0x0140_0000,
+                            fpsr: 0x0800_0011,
+                            ..Default::default()
+                        };
+                        state.regs[1] = address;
+                        for (reg, value) in state.vregs.iter_mut().enumerate() {
+                            *value = [0x8877_6655_4433_2210 ^ reg as u64, 0xfedc_ba98_7654_3210];
+                        }
+                        let mut expected_regs = state.regs;
+                        expected_regs[1] += transfer_size as u64;
+                        let mut expected_vregs = state.vregs;
+                        for structure in 0..4 {
+                            let physical = vd + structure * stride;
+                            let mut bytes = expected_vregs[physical][0].to_le_bytes();
+                            let lane_bytes =
+                                &mut bytes[lane * element_bytes..(lane + 1) * element_bytes];
+                            if load {
+                                lane_bytes.copy_from_slice(
+                                    &payload[structure * element_bytes
+                                        ..(structure + 1) * element_bytes],
+                                );
+                                expected_vregs[physical][0] = u64::from_le_bytes(bytes);
+                            } else {
+                                let offset = (address - BASE) as usize + structure * element_bytes;
+                                expected_memory[offset..offset + element_bytes]
+                                    .copy_from_slice(lane_bytes);
+                            }
+                        }
+
+                        let (exit, ran) =
+                            engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 2);
+                        assert!(
+                            matches!(exit, RunExit::Svc { pc, imm: 0x42 } if pc == BASE + 4),
+                            "{exit:?}"
+                        );
+                        assert_eq!(
+                            (ran, state.pc, state.thumb_mode, state.sp),
+                            (2, BASE + 4, thumb_mode, 0x9000)
+                        );
+                        assert_eq!(state.regs, expected_regs);
+                        assert_eq!(state.vregs, expected_vregs, "encoding={encoding:#010x}");
+                        assert_eq!(
+                            (state.nzcv, state.fpcr, state.fpsr),
+                            (0xa000_0000, 0x0140_0000, 0x0800_0011)
+                        );
+                        assert_eq!(mem.snapshot(), expected_memory);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn faulting_single_lane_structures_do_not_commit_registers_or_writeback() {
+    for (arm, thumb) in [
+        (0xf4a1_030du32, 0xf9a1_030d),
+        (0xf4a1_47ad, 0xf9a1_47ad),
+        (0xf4a1_4bcd, 0xf9a1_4bcd),
+    ] {
+        for (thumb_mode, load) in [(false, true), (false, false), (true, true), (true, false)] {
+            let encoding = if thumb_mode { thumb } else { arm };
+            let encoding = if load {
+                encoding
+            } else {
+                encoding & !(1 << 21)
+            };
+            for (enable_jit, fast_pages) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut mem = FastTestMemory::new(BASE, 2, fast_pages);
+                mem.space = Some(AddressSpaceId::fresh());
+                if thumb_mode {
+                    mem.write_raw(BASE, &((encoding >> 16) as u16).to_le_bytes());
+                    mem.write_raw(BASE + 2, &(encoding as u16).to_le_bytes());
+                    mem.write_raw(BASE + 4, &0xdf42u16.to_le_bytes());
+                } else {
+                    mem.write_words(BASE, &[encoding, 0xef00_0042]);
+                }
+                let address = BASE + 2 * PAGE_SIZE - 3;
+                mem.write_raw(address, &[0x11, 0x22, 0x33]);
+                let before_memory = mem.snapshot();
+                let mut engine = ExecutionEngine::new(EngineConfig {
+                    enable_jit,
+                    jit_threshold: 0,
+                });
+                let mut state = CpuState {
+                    pc: BASE,
+                    thumb_mode,
+                    itstate: if thumb_mode { 0x08 } else { 0 },
+                    sp: 0x9000,
+                    nzcv: crate::state::Z_FLAG,
+                    fpcr: 0x0140_0000,
+                    fpsr: 0x0800_0011,
+                    vregs: [[0x8877_6655_4433_2210, 0xfedc_ba98_7654_3210]; 32],
+                    ..Default::default()
+                };
+                state.regs[1] = address;
+                let before_regs = state.regs;
+                let before_vregs = state.vregs;
+                let before_flags = (state.nzcv, state.fpcr, state.fpsr, state.itstate);
+                for _ in 0..2 {
+                    let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 2);
+                    assert!(
+                        matches!(exit, RunExit::Fault { pc, error: CpuError::MemoryFault { addr, .. } }
+                            if pc == BASE && addr == address),
+                        "{exit:?}"
+                    );
+                    assert_eq!(
+                        (ran, state.pc, state.thumb_mode, state.sp),
+                        (0, BASE, thumb_mode, 0x9000)
+                    );
+                    assert_eq!(state.regs, before_regs);
+                    assert_eq!(state.vregs, before_vregs);
+                    assert_eq!(
+                        (state.nzcv, state.fpcr, state.fpsr, state.itstate),
+                        before_flags
+                    );
+                    // This existing callback validates the whole byte range before writing.
+                    assert_eq!(mem.snapshot(), before_memory);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cpsr_extra_survives_arm_thumb_native_alu_flag_writes() {
+    for (thumb_mode, code, svc_pc) in [
+        (false, &[0xe290_0001, 0xef00_0042][..], BASE + 4), // adds r0,r0,#1; svc
+        (true, &[0xdf42_3001][..], BASE + 2),               // adds r0,#1; svc
+    ] {
+        let mut mem = FastTestMemory::new(BASE, 1, true);
+        mem.space = Some(AddressSpaceId::fresh());
+        mem.write_words(BASE, code);
+        for enable_jit in [false, true] {
+            let mut engine = ExecutionEngine::new(EngineConfig {
+                enable_jit,
+                jit_threshold: 0,
+            });
+            for _ in 0..2 {
+                let mut state = CpuState {
+                    pc: BASE,
+                    ..Default::default()
+                };
+                state.write_cpsr(0xa80a_0010 | if thumb_mode { 0x20 } else { 0 });
+                state.regs[0] = u64::from(u32::MAX);
+                let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 2);
+                assert!(
+                    matches!(exit, RunExit::Svc { pc, imm: 0x42 } if pc == svc_pc),
+                    "{exit:?}"
+                );
+                assert_eq!((ran, state.regs[0], state.nzcv), (2, 0, 0x6000_0000));
+                assert_eq!(
+                    state.read_cpsr(),
+                    0x680a_0010 | if thumb_mode { 0x20 } else { 0 }
+                );
+                assert_eq!(state.cpsr_extra, 0x080a_0010);
+            }
+            if enable_jit && engine.stats().jit.native_enabled {
+                assert_eq!(engine.stats().native_instructions, 4);
+            }
+        }
+    }
+}
+
+#[test]
+fn cpsr_mrs_reads_preserved_q_ge_and_control_after_alu() {
+    let mem = FastTestMemory::new(BASE, 1, true);
+    mem.write_words(
+        BASE,
+        &[
+            0xe290_0001, // adds r0,r0,#1
+            0xe10f_3000, // mrs r3,cpsr
+            0xef00_0042, // svc #0x42
+        ],
+    );
+    for enable_jit in [false, true] {
+        let mut engine = ExecutionEngine::new(EngineConfig {
+            enable_jit,
+            jit_threshold: 0,
+        });
+        for _ in 0..2 {
+            let mut state = CpuState {
+                pc: BASE,
+                ..Default::default()
+            };
+            state.write_cpsr(0xa80a_0010);
+            state.regs[0] = u64::from(u32::MAX);
+            let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 3);
+            assert!(
+                matches!(exit, RunExit::Svc { pc, imm: 0x42 } if pc == BASE + 8),
+                "{exit:?}"
+            );
+            assert_eq!((ran, state.regs[0], state.regs[3]), (3, 0, 0x680a_0010));
+            assert_eq!(state.read_cpsr(), 0x680a_0010);
+        }
+    }
+}
+
+#[test]
+fn media_parallel_results_and_ge_feed_sel_in_arm_and_thumb() {
+    // LLVM encodings for Rd=R3, Rn=R1, Rm=R2. Expected packed results and GE
+    // are independent of the decoder. Saturating/halving forms retain GE=0xa.
+    let cases = [
+        // ADD16, ASX, SAX, SUB16, ADD8, SUB8 in each signed/unsigned mode.
+        (0xe611_3f12, 0xfa91_f302u32, 0x8000_0000, 3),
+        (0xe611_3f32, 0xfaa1_f302, 0x01fd_7fff, 3),
+        (0xe611_3f52, 0xfae1_f302, 0xffff_7e03, 3),
+        (0xe611_3f72, 0xfad1_f302, 0x81fc_fe02, 3),
+        (0xe611_3f92, 0xfa81_f302, 0x7f00_ff00, 5),
+        (0xe611_3ff2, 0xfac1_f302, 0x81fc_ff02, 3),
+        (0xe621_3f12, 0xfa91_f312, 0x8000_0000, 10),
+        (0xe621_3f32, 0xfaa1_f312, 0x8000_7fff, 10),
+        (0xe621_3f52, 0xfae1_f312, 0xffff_7e03, 10),
+        (0xe621_3f72, 0xfad1_f312, 0x81fc_7fff, 10),
+        (0xe621_3f92, 0xfa81_f312, 0x8000_ff00, 10),
+        (0xe621_3ff2, 0xfac1_f312, 0x81fc_7f02, 10),
+        (0xe631_3f12, 0xfa91_f322, 0xc000_0000, 10),
+        (0xe631_3f32, 0xfaa1_f322, 0x80fe_3fff, 10),
+        (0xe631_3f52, 0xfae1_f322, 0xffff_3f01, 10),
+        (0xe631_3f72, 0xfad1_f322, 0xc0fe_7f01, 10),
+        (0xe631_3f92, 0xfa81_f322, 0xbf00_ff00, 10),
+        (0xe631_3ff2, 0xfac1_f322, 0xc0fe_7f01, 10),
+        (0xe651_3f12, 0xfa91_f342, 0x8000_0000, 15),
+        (0xe651_3f32, 0xfaa1_f342, 0x01fd_7fff, 12),
+        (0xe651_3f52, 0xfae1_f342, 0xffff_7e03, 3),
+        (0xe651_3f72, 0xfad1_f342, 0x81fc_fe02, 0),
+        (0xe651_3f92, 0xfa81_f342, 0x7f00_ff00, 13),
+        (0xe651_3ff2, 0xfac1_f342, 0x81fc_ff02, 4),
+        (0xe661_3f12, 0xfa91_f352, 0xffff_ffff, 10),
+        (0xe661_3f32, 0xfaa1_f352, 0xffff_0000, 10),
+        (0xe661_3f52, 0xfae1_f352, 0x0000_ffff, 10),
+        (0xe661_3f72, 0xfad1_f352, 0, 10),
+        (0xe661_3f92, 0xfa81_f352, 0xffff_ffff, 10),
+        (0xe661_3ff2, 0xfac1_f352, 0x00fc_0000, 10),
+        (0xe671_3f12, 0xfa91_f362, 0xc000_8000, 10),
+        (0xe671_3f32, 0xfaa1_f362, 0x80fe_bfff, 10),
+        (0xe671_3f52, 0xfae1_f362, 0xffff_bf01, 10),
+        (0xe671_3f72, 0xfad1_f362, 0xc0fe_ff01, 10),
+        (0xe671_3f92, 0xfa81_f362, 0xbf80_7f80, 10),
+        (0xe671_3ff2, 0xfac1_f362, 0xc07e_ff81, 10),
+    ];
+    for thumb in [false, true] {
+        let mut mem = FastTestMemory::new(BASE, 1, true);
+        mem.space = Some(AddressSpaceId::fresh());
+        for (index, &(arm, wide, _, _)) in cases.iter().enumerate() {
+            let pc = BASE + index as u64 * 12;
+            // SEL r4,r5,r6; SVC #0x42. T32 fetches the high halfword first.
+            if thumb {
+                mem.write_words(pc, &[wide.rotate_left(16), 0xf486_faa5, 0xdf42]);
+            } else {
+                mem.write_words(pc, &[arm, 0xe685_4fb6, 0xef00_0042]);
+            }
+        }
+        let original = mem.snapshot();
+        for enable_jit in [false, true] {
+            let mut engine = ExecutionEngine::new(EngineConfig {
+                enable_jit,
+                jit_threshold: 0,
+            });
+            for (index, &(arm, wide, packed, ge)) in cases.iter().enumerate() {
+                let pc = BASE + index as u64 * 12;
+                let opcode = if thumb { wide } else { arm };
+                let selected = match ge {
+                    0 => 0xaabb_ccdd,
+                    3 => 0xaabb_3344,
+                    4 => 0xaa22_ccdd,
+                    5 => 0xaa22_cc44,
+                    10 => 0x11bb_33dd,
+                    12 => 0x1122_ccdd,
+                    13 => 0x1122_cc44,
+                    15 => 0x1122_3344,
+                    _ => unreachable!("unexpected GE fixture"),
+                };
+                for q in [0, 1 << 27] {
+                    let mut state = CpuState {
+                        pc,
+                        ..Default::default()
+                    };
+                    let status = 0xa000_0010 | q | (u32::from(thumb) << 5);
+                    state.write_cpsr(status | 0x000a_0000);
+                    state.regs[1] = 0x80fe_7f01;
+                    state.regs[2] = 0xff02_80ff;
+                    state.regs[5] = 0x1122_3344;
+                    state.regs[6] = 0xaabb_ccdd;
+                    let mut expected = state.regs;
+                    expected[3] = packed;
+                    expected[4] = selected;
+                    let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 3);
+                    assert!(
+                        matches!(exit, RunExit::Svc { imm: 0x42, .. }),
+                        "{opcode:#x}: {exit:?}"
+                    );
+                    assert_eq!((ran, state.pc), (3, pc + 8), "{opcode:#x}");
+                    assert_eq!(state.regs, expected, "{opcode:#x}");
+                    assert_eq!(state.read_cpsr(), status | (ge << 16), "{opcode:#x}");
+                }
+            }
+            assert_eq!(mem.snapshot(), original);
+        }
+    }
+}
+
+#[test]
+fn media_predication_and_it_skip_ge_updates_and_sel_can_alias_its_source() {
+    // UADD8EQ r3,r1,r2; SEL r1,r1,r2; SVC #0x42. Thumb uses an explicit IT EQ.
+    for (thumb, code, count, stop) in [
+        (false, [0x0651_3f92, 0xe681_1fb2, 0xef00_0042], 3, BASE + 8),
+        (true, [0xfa81_bf08, 0xfaa1_f342, 0xdf42_f182], 4, BASE + 10),
+    ] {
+        let mut mem = FastTestMemory::new(BASE, 1, true);
+        mem.space = Some(AddressSpaceId::fresh());
+        mem.write_words(BASE, &code);
+        for enable_jit in [false, true] {
+            let mut engine = ExecutionEngine::new(EngineConfig {
+                enable_jit,
+                jit_threshold: 0,
+            });
+            for taken in [false, true, false] {
+                let mut state = CpuState {
+                    pc: BASE,
+                    ..Default::default()
+                };
+                let status = 0xa800_0010 | (u32::from(thumb) << 5) | (u32::from(taken) << 30);
+                state.write_cpsr(status | 0x000a_0000);
+                state.regs[1] = 0x80fe_7f01;
+                state.regs[2] = 0xff02_80ff;
+                state.regs[3] = 0xdead_beef;
+                let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, count);
+                assert!(matches!(exit, RunExit::Svc { imm: 0x42, .. }), "{exit:?}");
+                assert_eq!((ran, state.pc, state.itstate), (count, stop, 0));
+                assert_eq!(state.regs[1], if taken { 0x80fe_8001 } else { 0x8002_7fff });
+                assert_eq!(state.regs[3], if taken { 0x7f00_ff00 } else { 0xdead_beef });
+                assert_eq!(
+                    state.read_cpsr(),
+                    status | if taken { 0xd0000 } else { 0xa0000 }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn media_scalar_saturation_is_sticky_even_when_only_doubling_overflows() {
+    for (arm, wide, a, b, expected, saturates) in [
+        (
+            0xe102_3051,
+            0xfa82_f381u32,
+            0x7fff_ffff,
+            1,
+            0x7fff_ffff,
+            true,
+        ), // QADD
+        (0xe122_3051, 0xfa82_f3a1, 0x8000_0000, 1, 0x8000_0000, true), // QSUB
+        (
+            0xe142_3051,
+            0xfa82_f391,
+            0x8000_0000,
+            0x4000_0000,
+            0xffff_ffff,
+            true,
+        ), // QDADD
+        (0xe162_3051, 0xfa82_f3b1, 0x8000_0000, 0x8000_0000, 0, true), // QDSUB
+        (0xe162_3051, 0xfa82_f3b1, 11, 3, 5, false),
+        // SMUAD sets Q on signed overflow but does not saturate the sum.
+        (
+            0xe703_f211,
+            0xfb21_f302,
+            0x8000_8000,
+            0x8000_8000,
+            0x8000_0000,
+            true,
+        ),
+    ] {
+        for thumb in [false, true] {
+            let mem = FastTestMemory::new(BASE, 1, false);
+            let code = if thumb {
+                [wide.rotate_left(16), 0xdf42]
+            } else {
+                [arm, 0xef00_0042]
+            };
+            mem.write_words(BASE, &code);
+            for q in [0, 1 << 27] {
+                let mut state = CpuState {
+                    pc: BASE,
+                    ..Default::default()
+                };
+                let status = 0x5006_0010 | q | (u32::from(thumb) << 5);
+                state.write_cpsr(status);
+                state.regs[1] = a;
+                state.regs[2] = b;
+                let (exit, ran) = compiler().run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 2);
+                assert!(matches!(exit, RunExit::Svc { imm: 0x42, .. }), "{exit:?}");
+                assert_eq!((ran, state.regs[3]), (2, expected));
+                assert_eq!(state.read_cpsr(), status | (u32::from(saturates) << 27));
+            }
+        }
+    }
+}
+
+#[test]
+fn media_bitfields_packing_saturation_and_products_use_the_encoded_operands() {
+    // R3 starts nonzero: a full-width insert must replace it and a partial
+    // insert must retain every bit outside the field. All cases preserve GE.
+    let cases = [
+        (0xe713_f211, 0xfb91_f3f2u32, 0x0000_0080, false), // SDIV
+        (0xe733_f211, 0xfbb1_f3f2, 0, false),              // UDIV
+        (0xe753_f211, 0xfb51_f302, 0x007d_c37e, false),    // SMMUL
+        (0xe703_f211, 0xfb21_f302, 0xc17c_05fb, false),    // SMUAD
+        (0xe703_f251, 0xfb41_f302, 0xc07f_fe03, false),    // SMUSD
+        (0xe681_3412, 0xeac1_2302, 0x0280_7f01, false),    // PKHBT LSL #8
+        (0xe681_3052, 0xeac1_0322, 0x80fe_ffff, false),    // PKHTB ASR #32
+        (0xe7c9_3191, 0xf361_03c9, 0xa5a5_fc0f, false),    // BFI #3,#7
+        (0xe7c9_319f, 0xf36f_03c9, 0xa5a5_fc07, false),    // BFC #3,#7
+        (0xe7a7_3851, 0xf341_4307, 0xffff_fffe, false),    // SBFX #16,#8
+        (0xe7df_3011, 0xf361_031f, 0x80fe_7f01, false),    // BFI #0,#32
+        (0xe7df_301f, 0xf36f_031f, 0, false),              // BFC #0,#32
+        (0xe7bf_3051, 0xf341_031f, 0x80fe_7f01, false),    // SBFX #0,#32
+        (0xe7ff_3051, 0xf3c1_031f, 0x80fe_7f01, false),    // UBFX #0,#32
+        (0xe6bf_3011, 0xf301_031f, 0x80fe_7f01, false),    // SSAT #32
+        (0xe6ff_3011, 0xf381_031f, 0, true),               // USAT #31
+        (0xe6af_3f31, 0xf321_030f, 0x80fe_7f01, false),    // SSAT16 #16
+        (0xe6e0_3f31, 0xf3a1_0300, 0, true),               // USAT16 #0
+        (0xe6a7_3651, 0xf321_3307, 0xffff_ff80, true),     // SSAT #8, ASR #12
+        (0xe6f0_3791, 0xf381_33d0, 0x0000_ffff, true),     // USAT #16, LSL #15
+        (0xe6a7_3f31, 0xf321_0307, 0xff80_007f, true),     // SSAT16 #8
+        (0xe6e8_3f31, 0xf3a1_0308, 0x0000_00ff, true),     // USAT16 #8
+    ];
+    for thumb in [false, true] {
+        let mem = FastTestMemory::new(BASE, 1, false);
+        for (arm, wide, result, set_q) in cases {
+            let word = if thumb { wide.rotate_left(16) } else { arm };
+            mem.write_words(BASE, &[word]);
+            let mut state = CpuState {
+                pc: BASE,
+                ..Default::default()
+            };
+            let status = 0xa00a_0010 | (u32::from(thumb) << 5);
+            state.write_cpsr(status);
+            state.regs[1] = 0x80fe_7f01;
+            state.regs[2] = 0xff02_80ff;
+            state.regs[3] = 0xa5a5_ffff;
+            let mut expected = state.regs;
+            expected[3] = result;
+            let step = interp::step(&mut state, &mem, GuestArch::AArch32).unwrap();
+            assert_eq!(step.result, interp::ExecResult::Continue, "{word:#x}");
+            assert_eq!(state.pc, BASE + 4);
+            assert_eq!(state.regs, expected, "{word:#x}");
+            assert_eq!(
+                state.read_cpsr(),
+                status | (u32::from(set_q) << 27),
+                "{word:#x}"
+            );
+        }
+    }
+}

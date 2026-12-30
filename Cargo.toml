@@ -1,6 +1,6 @@
 [package]
 name = "droidemu-cpu"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 authors = ["wyourname"]
 description = "Pure-Rust high-performance ARM32/Thumb and AArch64 CPU execution and x86-64 JIT engine"

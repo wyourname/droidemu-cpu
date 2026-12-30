@@ -714,11 +714,14 @@ impl Default for ExecutionEngine {
 mod tests {
     mod a32;
     mod arithmetic;
+    mod carry;
     mod control;
     mod dispatch;
+    mod dsp;
     mod fp;
     mod logical;
     mod regions;
+    mod simd_a64;
     mod transfers;
 
     use super::*;

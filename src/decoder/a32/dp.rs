@@ -1,4 +1,4 @@
-use super::super::a32_inst::A32Inst;
+use super::super::a32_inst::{A32Inst, DataOperand, DataProcessingOp, ShiftAmount};
 use crate::error::Result;
 
 /// Decode data processing (register) instructions.
@@ -10,6 +10,52 @@ pub fn decode_dp_reg(inst: u32) -> Result<A32Inst> {
     let rm = (inst & 0xF) as u8;
     let shift_type = ((inst >> 5) & 0x3) as u8;
     let shift_imm = ((inst >> 7) & 0x1F) as u8;
+
+    if inst & 0x10 != 0 {
+        use DataProcessingOp::*;
+        let rs = ((inst >> 8) & 15) as u8;
+        let test = matches!(opcode, 8..=11);
+        let unary = matches!(opcode, 13 | 15);
+        if inst & 0x80 != 0
+            || rm == 15
+            || rs == 15
+            || (!unary && rn == 15)
+            || (!test && rd == 15)
+            || (test && (!s || rd != 0))
+        {
+            return Ok(A32Inst::Unimplemented(inst));
+        }
+        let op = match opcode {
+            0 => And,
+            1 => Eor,
+            2 => Sub,
+            3 => Rsb,
+            4 => Add,
+            5 => Adc,
+            6 => Sbc,
+            7 => Rsc,
+            8 => Tst,
+            9 => Teq,
+            10 => Cmp,
+            11 => Cmn,
+            12 => Orr,
+            13 => Mov,
+            14 => Bic,
+            15 => Mvn,
+            _ => unreachable!("four-bit data processing opcode"),
+        };
+        return Ok(A32Inst::DataProcessing {
+            op,
+            rd,
+            rn,
+            operand: DataOperand::ShiftedRegister {
+                rm,
+                shift_type,
+                amount: ShiftAmount::Register(rs),
+            },
+            s,
+        });
+    }
 
     match opcode {
         0b0000 => Ok(A32Inst::AndReg {

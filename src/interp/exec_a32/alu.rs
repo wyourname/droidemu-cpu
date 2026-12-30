@@ -1,11 +1,89 @@
-use super::helpers::{
-    REG_PC, apply_shift, decode_arm_imm, read_a32_literal_base, read_a32_reg, write_a32_reg,
-};
+use super::helpers::{apply_shift, read_a32_reg, write_a32_reg};
 use crate::callback::MemoryCallbacks;
-use crate::decoder::A32Inst;
+use crate::decoder::{A32Inst, ParallelMode, ParallelOp};
 use crate::error::Result;
 use crate::interp::ExecResult;
 use crate::state::CpuState;
+
+const CPSR_Q: u32 = 1 << 27;
+
+// Both signed (width - 1) and unsigned (width) saturation encode the
+// exponent of the exclusive upper bound. Use i64 even for SSAT #32.
+fn saturate_with_q(state: &mut CpuState, value: i64, imm5: u8, unsigned: bool) -> i64 {
+    let limit = 1i64 << imm5;
+    let clamped = value.clamp(if unsigned { 0 } else { -limit }, limit - 1);
+    if value != clamped {
+        state.cpsr_extra |= CPSR_Q;
+    }
+    clamped
+}
+
+fn parallel_add_sub(
+    state: &mut CpuState,
+    lhs: u32,
+    rhs: u32,
+    op: ParallelOp,
+    mode: ParallelMode,
+    unsigned: bool,
+) -> u32 {
+    use ParallelOp::*;
+    let bits = if matches!(op, Add8 | Sub8) { 8 } else { 16 };
+    let mask = (1i32 << bits) - 1;
+    let sign = 1i32 << (bits - 1);
+    let rhs = if matches!(op, Asx | Sax) {
+        rhs.rotate_right(16)
+    } else {
+        rhs
+    };
+    let mut result = 0;
+    let mut ge = 0;
+    for lane in 0..32 / bits {
+        let shift = lane * bits;
+        let extract = |word: u32| {
+            let value = (word >> shift) as i32 & mask;
+            if unsigned {
+                value
+            } else {
+                (value ^ sign) - sign
+            }
+        };
+        let a = extract(lhs);
+        let b = extract(rhs);
+        let subtract = match op {
+            Sub8 | Sub16 => true,
+            Add8 | Add16 => false,
+            Asx => lane == 0,
+            Sax => lane == 1,
+        };
+        let wide = if subtract { a - b } else { a + b };
+        let value = match mode {
+            ParallelMode::SetGe => {
+                // Test the full sum/difference before truncation. Halfwords set GE in pairs.
+                let set = if unsigned && !subtract {
+                    wide > mask
+                } else {
+                    wide >= 0
+                };
+                if set {
+                    ge |= if bits == 8 {
+                        1 << lane
+                    } else {
+                        3 << (lane * 2)
+                    };
+                }
+                wide
+            }
+            ParallelMode::Halving => wide >> 1,
+            ParallelMode::Saturating if unsigned => wide.clamp(0, mask),
+            ParallelMode::Saturating => wide.clamp(-sign, sign - 1),
+        };
+        result |= ((value & mask) as u32) << shift;
+    }
+    if mode == ParallelMode::SetGe {
+        state.cpsr_extra = (state.cpsr_extra & !0x000f_0000) | (ge << 16);
+    }
+    result
+}
 
 pub fn execute(
     state: &mut CpuState,
@@ -13,508 +91,12 @@ pub fn execute(
     _mem: &dyn MemoryCallbacks,
     current_pc: u64,
 ) -> Result<Option<ExecResult>> {
+    if let Some(result) = super::data::execute(state, inst, current_pc) {
+        return Ok(Some(result));
+    }
     match inst {
         A32Inst::Nop => Ok(Some(ExecResult::Continue)),
 
-        // ===== Data Processing (Register) =====
-        A32Inst::AndReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = lhs & rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::EorReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = lhs ^ rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::SubReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = lhs.wrapping_sub(rhs);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::RsbReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = rhs.wrapping_sub(lhs);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(rhs, lhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::AddReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = lhs.wrapping_add(rhs);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.add_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::AdcReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let carry = if state.c_flag() { 1u32 } else { 0 };
-            let result = lhs.wrapping_add(rhs).wrapping_add(carry);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.add_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::SbcReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let carry = if state.c_flag() { 0u32 } else { 1 };
-            let result = lhs.wrapping_sub(rhs).wrapping_sub(carry);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::RscReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let carry = if state.c_flag() { 0u32 } else { 1 };
-            let result = rhs.wrapping_sub(lhs).wrapping_sub(carry);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(rhs, lhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::OrrReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = lhs | rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::MovReg {
-            rd,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let val = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            write_a32_reg(state, *rd, val as u64);
-            if *s {
-                state.logic_flags_32(val);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::BicReg {
-            rd,
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = lhs & !rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::MvnReg {
-            rd,
-            rm,
-            shift_type,
-            shift_imm,
-            s,
-        } => {
-            let val = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            let result = !val;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::TstReg {
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            state.logic_flags_32(lhs & rhs);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::TeqReg {
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            state.logic_flags_32(lhs ^ rhs);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::CmpReg {
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            state.sub_flags_32(lhs, rhs, lhs.wrapping_sub(rhs));
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::CmnReg {
-            rn,
-            rm,
-            shift_type,
-            shift_imm,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = apply_shift(
-                read_a32_reg(state, *rm, current_pc) as u32,
-                *shift_type,
-                *shift_imm,
-            );
-            state.add_flags_32(lhs, rhs, lhs.wrapping_add(rhs));
-            Ok(Some(ExecResult::Continue))
-        }
-
-        // ===== Data Processing (Immediate) =====
-        A32Inst::AndImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let result = lhs & rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::EorImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let result = lhs ^ rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::SubImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let result = lhs.wrapping_sub(rhs);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::RsbImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let result = rhs.wrapping_sub(lhs);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(rhs, lhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::AddImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            // In Thumb state, ADD (immediate) with PC as its base is the ADR
-            // alias and uses Align(PC, 4).  Register-form ADD reads the raw
-            // pipelined PC value instead.
-            let lhs = if *rn == REG_PC {
-                read_a32_literal_base(state, current_pc)
-            } else {
-                read_a32_reg(state, *rn, current_pc)
-            } as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let result = lhs.wrapping_add(rhs);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.add_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::AdcImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let carry = if state.c_flag() { 1u32 } else { 0 };
-            let result = lhs.wrapping_add(rhs).wrapping_add(carry);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.add_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::SbcImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let carry = if state.c_flag() { 0u32 } else { 1 };
-            let result = lhs.wrapping_sub(rhs).wrapping_sub(carry);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(lhs, rhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::RscImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let carry = if state.c_flag() { 0u32 } else { 1 };
-            let result = rhs.wrapping_sub(lhs).wrapping_sub(carry);
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.sub_flags_32(rhs, lhs, result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::TstImm { rn, imm, rotate } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            state.logic_flags_32(lhs & rhs);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::TeqImm { rn, imm, rotate } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            state.logic_flags_32(lhs ^ rhs);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::CmpImm { rn, imm, rotate } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            state.sub_flags_32(lhs, rhs, lhs.wrapping_sub(rhs));
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::CmnImm { rn, imm, rotate } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            state.add_flags_32(lhs, rhs, lhs.wrapping_add(rhs));
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::OrrImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let result = lhs | rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::MovImm { rd, imm, rotate, s } => {
-            let val = decode_arm_imm(*imm, *rotate);
-            write_a32_reg(state, *rd, val as u64);
-            if *s {
-                state.logic_flags_32(val);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
         A32Inst::MovWide { rd, imm16 } => {
             write_a32_reg(state, *rd, u64::from(*imm16));
             Ok(Some(ExecResult::Continue))
@@ -525,32 +107,6 @@ pub fn execute(
             write_a32_reg(state, *rd, u64::from(result));
             Ok(Some(ExecResult::Continue))
         }
-        A32Inst::BicImm {
-            rd,
-            rn,
-            imm,
-            rotate,
-            s,
-        } => {
-            let lhs = read_a32_reg(state, *rn, current_pc) as u32;
-            let rhs = decode_arm_imm(*imm, *rotate);
-            let result = lhs & !rhs;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::MvnImm { rd, imm, rotate, s } => {
-            let val = decode_arm_imm(*imm, *rotate);
-            let result = !val;
-            write_a32_reg(state, *rd, result as u64);
-            if *s {
-                state.logic_flags_32(result);
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-
         // ===== Multiply =====
         A32Inst::Mul { rd, rm, rs, s } => {
             let a = read_a32_reg(state, *rm, current_pc) as u32;
@@ -558,7 +114,7 @@ pub fn execute(
             let result = a.wrapping_mul(b);
             write_a32_reg(state, *rd, result as u64);
             if *s {
-                state.logic_flags_32(result);
+                super::helpers::set_nz_flags(state, result as u64, crate::ir::Width::W32);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -569,7 +125,7 @@ pub fn execute(
             let result = a.wrapping_mul(b).wrapping_add(c);
             write_a32_reg(state, *rd, result as u64);
             if *s {
-                state.logic_flags_32(result);
+                super::helpers::set_nz_flags(state, result as u64, crate::ir::Width::W32);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -588,13 +144,13 @@ pub fn execute(
             rs,
             s,
         } => {
-            let a = read_a32_reg(state, *rm, current_pc);
-            let b = read_a32_reg(state, *rs, current_pc);
+            let a = read_a32_reg(state, *rm, current_pc) as u32 as u64;
+            let b = read_a32_reg(state, *rs, current_pc) as u32 as u64;
             let result = a.wrapping_mul(b);
             write_a32_reg(state, *rd_lo, result as u32 as u64);
             write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
-                state.logic_flags_64(result);
+                super::helpers::set_nz_flags(state, result, crate::ir::Width::W64);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -611,7 +167,7 @@ pub fn execute(
             write_a32_reg(state, *rd_lo, result as u32 as u64);
             write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
-                state.logic_flags_64(result);
+                super::helpers::set_nz_flags(state, result, crate::ir::Width::W64);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -622,15 +178,15 @@ pub fn execute(
             rs,
             s,
         } => {
-            let a = read_a32_reg(state, *rm, current_pc);
-            let b = read_a32_reg(state, *rs, current_pc);
+            let a = read_a32_reg(state, *rm, current_pc) as u32 as u64;
+            let b = read_a32_reg(state, *rs, current_pc) as u32 as u64;
             let acc = (read_a32_reg(state, *rd_hi, current_pc) << 32)
-                | read_a32_reg(state, *rd_lo, current_pc);
+                | u64::from(read_a32_reg(state, *rd_lo, current_pc) as u32);
             let result = a.wrapping_mul(b).wrapping_add(acc);
             write_a32_reg(state, *rd_lo, result as u32 as u64);
             write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
-                state.logic_flags_64(result);
+                super::helpers::set_nz_flags(state, result, crate::ir::Width::W64);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -644,12 +200,12 @@ pub fn execute(
             let a = read_a32_reg(state, *rm, current_pc) as i32 as i64;
             let b = read_a32_reg(state, *rs, current_pc) as i32 as i64;
             let acc = (read_a32_reg(state, *rd_hi, current_pc) << 32)
-                | read_a32_reg(state, *rd_lo, current_pc);
+                | u64::from(read_a32_reg(state, *rd_lo, current_pc) as u32);
             let result = (a.wrapping_mul(b) as u64).wrapping_add(acc);
             write_a32_reg(state, *rd_lo, result as u32 as u64);
             write_a32_reg(state, *rd_hi, result >> 32);
             if *s {
-                state.logic_flags_64(result);
+                super::helpers::set_nz_flags(state, result, crate::ir::Width::W64);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -671,131 +227,57 @@ pub fn execute(
         }
 
         // ===== Media: Parallel add/sub =====
-        A32Inst::Sadd8 { rd, rn, rm } => {
+        A32Inst::Sadd8 { rd, rn, rm }
+        | A32Inst::Ssub8 { rd, rn, rm }
+        | A32Inst::Uadd8 { rd, rn, rm }
+        | A32Inst::Usub8 { rd, rn, rm }
+        | A32Inst::Shadd8 { rd, rn, rm }
+        | A32Inst::Shsub8 { rd, rn, rm }
+        | A32Inst::Uhadd8 { rd, rn, rm }
+        | A32Inst::Uhsub8 { rd, rn, rm }
+        | A32Inst::Parallel { rd, rn, rm, .. } => {
+            use ParallelMode::{Halving, SetGe};
+            use ParallelOp::{Add8, Sub8};
+            let (op, mode, unsigned) = match inst {
+                A32Inst::Sadd8 { .. } => (Add8, SetGe, false),
+                A32Inst::Ssub8 { .. } => (Sub8, SetGe, false),
+                A32Inst::Uadd8 { .. } => (Add8, SetGe, true),
+                A32Inst::Usub8 { .. } => (Sub8, SetGe, true),
+                A32Inst::Shadd8 { .. } => (Add8, Halving, false),
+                A32Inst::Shsub8 { .. } => (Sub8, Halving, false),
+                A32Inst::Uhadd8 { .. } => (Add8, Halving, true),
+                A32Inst::Uhsub8 { .. } => (Sub8, Halving, true),
+                A32Inst::Parallel {
+                    op, mode, unsigned, ..
+                } => (*op, *mode, *unsigned),
+                _ => unreachable!("parallel arithmetic dispatch"),
+            };
             let a = read_a32_reg(state, *rn, current_pc) as u32;
             let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = ((a >> (i * 8)) & 0xFF) as i8 as i32;
-                let bi = ((b >> (i * 8)) & 0xFF) as i8 as i32;
-                result |= (((ai + bi) as u32) & 0xFF) << (i * 8);
-            }
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Ssub8 { rd, rn, rm } => {
-            let a = read_a32_reg(state, *rn, current_pc) as u32;
-            let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = ((a >> (i * 8)) & 0xFF) as i8 as i32;
-                let bi = ((b >> (i * 8)) & 0xFF) as i8 as i32;
-                result |= (((ai - bi) as u32) & 0xFF) << (i * 8);
-            }
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Uadd8 { rd, rn, rm } => {
-            let a = read_a32_reg(state, *rn, current_pc) as u32;
-            let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = (a >> (i * 8)) & 0xFF;
-                let bi = (b >> (i * 8)) & 0xFF;
-                result |= ((ai.wrapping_add(bi)) & 0xFF) << (i * 8);
-            }
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Usub8 { rd, rn, rm } => {
-            let a = read_a32_reg(state, *rn, current_pc) as u32;
-            let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = (a >> (i * 8)) & 0xFF;
-                let bi = (b >> (i * 8)) & 0xFF;
-                result |= ((ai.wrapping_sub(bi)) & 0xFF) << (i * 8);
-            }
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Shadd8 { rd, rn, rm } => {
-            let a = read_a32_reg(state, *rn, current_pc) as u32;
-            let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = ((a >> (i * 8)) & 0xFF) as i8 as i32;
-                let bi = ((b >> (i * 8)) & 0xFF) as i8 as i32;
-                result |= (((ai + bi) >> 1) as u32 & 0xFF) << (i * 8);
-            }
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Shsub8 { rd, rn, rm } => {
-            let a = read_a32_reg(state, *rn, current_pc) as u32;
-            let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = ((a >> (i * 8)) & 0xFF) as i8 as i32;
-                let bi = ((b >> (i * 8)) & 0xFF) as i8 as i32;
-                result |= (((ai - bi) >> 1) as u32 & 0xFF) << (i * 8);
-            }
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Uhadd8 { rd, rn, rm } => {
-            let a = read_a32_reg(state, *rn, current_pc) as u32;
-            let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = (a >> (i * 8)) & 0xFF;
-                let bi = (b >> (i * 8)) & 0xFF;
-                result |= (((ai + bi) >> 1) & 0xFF) << (i * 8);
-            }
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Uhsub8 { rd, rn, rm } => {
-            let a = read_a32_reg(state, *rn, current_pc) as u32;
-            let b = read_a32_reg(state, *rm, current_pc) as u32;
-            let mut result = 0u32;
-            for i in 0..4 {
-                let ai = (a >> (i * 8)) & 0xFF;
-                let bi = (b >> (i * 8)) & 0xFF;
-                result |= (((ai.wrapping_sub(bi)) >> 1) & 0xFF) << (i * 8);
-            }
+            let result = parallel_add_sub(state, a, b, op, mode, unsigned);
             write_a32_reg(state, *rd, result as u64);
             Ok(Some(ExecResult::Continue))
         }
 
         // ===== Media: Saturating add/sub =====
-        A32Inst::Qadd { rd, rn, rm } => {
-            let n = read_a32_reg(state, *rn, current_pc) as i32;
-            let m = read_a32_reg(state, *rm, current_pc) as i32;
-            let result = m.saturating_add(n);
-            write_a32_reg(state, *rd, result as u32 as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Qsub { rd, rn, rm } => {
-            let n = read_a32_reg(state, *rn, current_pc) as i32;
-            let m = read_a32_reg(state, *rm, current_pc) as i32;
-            let result = m.saturating_sub(n);
-            write_a32_reg(state, *rd, result as u32 as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Qdadd { rd, rn, rm } => {
-            let n = read_a32_reg(state, *rn, current_pc) as i32;
-            let m = read_a32_reg(state, *rm, current_pc) as i32;
-            let doubled = n.saturating_mul(2);
-            let result = m.saturating_add(doubled);
-            write_a32_reg(state, *rd, result as u32 as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Qdsub { rd, rn, rm } => {
-            let n = read_a32_reg(state, *rn, current_pc) as i32;
-            let m = read_a32_reg(state, *rm, current_pc) as i32;
-            let doubled = n.saturating_mul(2);
-            let result = m.saturating_sub(doubled);
+        A32Inst::Qadd { rd, rn, rm }
+        | A32Inst::Qsub { rd, rn, rm }
+        | A32Inst::Qdadd { rd, rn, rm }
+        | A32Inst::Qdsub { rd, rn, rm } => {
+            let n = read_a32_reg(state, *rn, current_pc) as i32 as i64;
+            let m = read_a32_reg(state, *rm, current_pc) as i32 as i64;
+            // QDADD/QDSUB saturate the doubled operand before the final operation.
+            let rhs = if matches!(inst, A32Inst::Qdadd { .. } | A32Inst::Qdsub { .. }) {
+                saturate_with_q(state, n * 2, 31, false)
+            } else {
+                n
+            };
+            let wide = if matches!(inst, A32Inst::Qsub { .. } | A32Inst::Qdsub { .. }) {
+                m - rhs
+            } else {
+                m + rhs
+            };
+            let result = saturate_with_q(state, wide, 31, false);
             write_a32_reg(state, *rd, result as u32 as u64);
             Ok(Some(ExecResult::Continue))
         }
@@ -805,55 +287,48 @@ pub fn execute(
             let n = read_a32_reg(state, *rn, current_pc) as u32;
             let m = read_a32_reg(state, *rm, current_pc) as u32;
             let lo = n & 0xFFFF;
-            let hi = ((m >> *imm5) & 0xFFFF) << 16;
+            let hi = (m << *imm5) & 0xffff_0000;
             write_a32_reg(state, *rd, (lo | hi) as u64);
             Ok(Some(ExecResult::Continue))
         }
         A32Inst::Pkhtb { rd, rn, rm, imm5 } => {
             let n = read_a32_reg(state, *rn, current_pc) as u32;
             let m = read_a32_reg(state, *rm, current_pc) as u32;
-            let lo = (n >> *imm5) & 0xFFFF;
-            let hi = (m & 0xFFFF) << 16;
+            let lo = apply_shift(m, 2, *imm5) & 0xffff;
+            let hi = n & 0xffff_0000;
             write_a32_reg(state, *rd, (lo | hi) as u64);
             Ok(Some(ExecResult::Continue))
         }
 
         // ===== Media: Saturation =====
-        A32Inst::Ssat {
-            rd,
-            rn,
-            imm5,
-            rm: _,
-        } => {
-            let n = read_a32_reg(state, *rn, current_pc) as u32;
-            let sat_imm = (*imm5 as i32) + 1;
-            let max_val = (1i32 << (sat_imm - 1)) - 1;
-            let min_val = -(1i32 << (sat_imm - 1));
-            let val = n as i32;
-            let result = val.clamp(min_val, max_val);
+        A32Inst::Ssat { rd, rn, imm5, .. }
+        | A32Inst::Usat { rd, rn, imm5 }
+        | A32Inst::SaturateShifted { rd, rn, imm5, .. } => {
+            let input = read_a32_reg(state, *rn, current_pc) as u32;
+            let (value, unsigned) = match inst {
+                A32Inst::SaturateShifted {
+                    asr,
+                    shift,
+                    unsigned,
+                    ..
+                } => (
+                    apply_shift(input, if *asr { 2 } else { 0 }, *shift),
+                    *unsigned,
+                ),
+                A32Inst::Ssat { .. } => (input, false),
+                A32Inst::Usat { .. } => (input, true),
+                _ => unreachable!("word saturation dispatch"),
+            };
+            let result = saturate_with_q(state, value as i32 as i64, *imm5, unsigned);
             write_a32_reg(state, *rd, result as u32 as u64);
             Ok(Some(ExecResult::Continue))
         }
-        A32Inst::Ssat16 { rd, rn, imm5 } => {
+        A32Inst::Ssat16 { rd, rn, imm5 } | A32Inst::Usat16 { rd, rn, imm5 } => {
             let n = read_a32_reg(state, *rn, current_pc) as u32;
-            let sat_imm = (*imm5 as i32) + 1;
-            let max_val = (1i16 << (sat_imm - 1)) - 1;
-            let min_val = -(1i16 << (sat_imm - 1));
-            let lo = (n as i16).clamp(min_val, max_val) as u16;
-            let hi = ((n >> 16) as i16).clamp(min_val, max_val) as u16;
-            write_a32_reg(state, *rd, ((hi as u32) << 16 | lo as u32) as u64);
-            Ok(Some(ExecResult::Continue))
-        }
-        A32Inst::Usat { rd, rn, imm5 } => {
-            let n = read_a32_reg(state, *rn, current_pc) as u32;
-            let max_val = (1u32 << *imm5) - 1;
-            let val = n as i32;
-            let result = if val < 0 {
-                0
-            } else {
-                (val as u32).min(max_val)
-            };
-            write_a32_reg(state, *rd, result as u64);
+            let unsigned = matches!(inst, A32Inst::Usat16 { .. });
+            let lo = saturate_with_q(state, n as i16 as i64, *imm5, unsigned) as u16;
+            let hi = saturate_with_q(state, (n >> 16) as i16 as i64, *imm5, unsigned) as u16;
+            write_a32_reg(state, *rd, u64::from(hi) << 16 | u64::from(lo));
             Ok(Some(ExecResult::Continue))
         }
 
@@ -887,10 +362,10 @@ pub fn execute(
         A32Inst::Sel { rd, rn, rm } => {
             let a = read_a32_reg(state, *rn, current_pc) as u32;
             let b = read_a32_reg(state, *rm, current_pc) as u32;
+            let ge = state.read_cpsr() >> 16;
             let mut result = 0u32;
             for i in 0..4 {
-                let ge = (state.nzcv >> (16 + i)) & 1;
-                let val = if ge != 0 {
+                let val = if ge & (1 << i) != 0 {
                     (a >> (i * 8)) & 0xFF
                 } else {
                     (b >> (i * 8)) & 0xFF
@@ -902,33 +377,163 @@ pub fn execute(
         }
 
         // ===== Media: Signed/unsigned multiply =====
-        A32Inst::Smmul { rd, rn, rm } => {
-            let n = read_a32_reg(state, *rn, current_pc) as i64;
-            let m = read_a32_reg(state, *rm, current_pc) as i64;
-            let result = ((n * m) >> 32) as u32;
-            write_a32_reg(state, *rd, result as u64);
-            Ok(Some(ExecResult::Continue))
+        A32Inst::SmlaHalf {
+            rd,
+            rn,
+            rm,
+            n_high,
+            m_high,
+            ..
         }
-        A32Inst::Smuad { rd, rn, rm } => {
+        | A32Inst::SmulHalf {
+            rd,
+            rn,
+            rm,
+            n_high,
+            m_high,
+        } => {
             let n = read_a32_reg(state, *rn, current_pc) as u32;
             let m = read_a32_reg(state, *rm, current_pc) as u32;
-            let n_lo = (n & 0xFFFF) as i16 as i64;
-            let n_hi = ((n >> 16) & 0xFFFF) as i16 as i64;
-            let m_lo = (m & 0xFFFF) as i16 as i64;
-            let m_hi = ((m >> 16) & 0xFFFF) as i16 as i64;
-            let result = (n_lo * m_lo + n_hi * m_hi) as u32;
-            write_a32_reg(state, *rd, result as u64);
+            let n = (n >> (u32::from(*n_high) * 16)) as i16 as i64;
+            let m = (m >> (u32::from(*m_high) * 16)) as i16 as i64;
+            let acc = match inst {
+                A32Inst::SmlaHalf { ra, .. } => read_a32_reg(state, *ra, current_pc) as i32 as i64,
+                A32Inst::SmulHalf { .. } => 0,
+                _ => unreachable!("halfword multiply dispatch"),
+            };
+            let result = n * m + acc;
+            if result != result as i32 as i64 {
+                state.cpsr_extra |= CPSR_Q;
+            }
+            write_a32_reg(state, *rd, result as u32 as u64);
             Ok(Some(ExecResult::Continue))
         }
-        A32Inst::Smusd { rd, rn, rm } => {
+        A32Inst::Smlaw {
+            rd, rn, rm, m_high, ..
+        }
+        | A32Inst::Smulw { rd, rn, rm, m_high } => {
+            let n = read_a32_reg(state, *rn, current_pc) as i32 as i64;
+            let m = read_a32_reg(state, *rm, current_pc) as u32;
+            let m = (m >> (u32::from(*m_high) * 16)) as i16 as i64;
+            let acc = match inst {
+                A32Inst::Smlaw { ra, .. } => read_a32_reg(state, *ra, current_pc) as i32 as i64,
+                A32Inst::Smulw { .. } => 0,
+                _ => unreachable!("word-halfword multiply dispatch"),
+            };
+            let result = ((n * m) >> 16) + acc;
+            if result != result as i32 as i64 {
+                state.cpsr_extra |= CPSR_Q;
+            }
+            write_a32_reg(state, *rd, result as u32 as u64);
+            Ok(Some(ExecResult::Continue))
+        }
+        A32Inst::SmlalHalf {
+            rd_lo,
+            rd_hi,
+            rn,
+            rm,
+            n_high,
+            m_high,
+        } => {
             let n = read_a32_reg(state, *rn, current_pc) as u32;
             let m = read_a32_reg(state, *rm, current_pc) as u32;
-            let n_lo = (n & 0xFFFF) as i16 as i64;
-            let n_hi = ((n >> 16) & 0xFFFF) as i16 as i64;
-            let m_lo = (m & 0xFFFF) as i16 as i64;
-            let m_hi = ((m >> 16) & 0xFFFF) as i16 as i64;
-            let result = (n_lo * m_lo - n_hi * m_hi) as u32;
-            write_a32_reg(state, *rd, result as u64);
+            let n = (n >> (u32::from(*n_high) * 16)) as i16 as i64;
+            let m = (m >> (u32::from(*m_high) * 16)) as i16 as i64;
+            let acc = (read_a32_reg(state, *rd_hi, current_pc) << 32)
+                | u64::from(read_a32_reg(state, *rd_lo, current_pc) as u32);
+            let result = acc.wrapping_add((n * m) as u64);
+            write_a32_reg(state, *rd_lo, result as u32 as u64);
+            write_a32_reg(state, *rd_hi, result >> 32);
+            Ok(Some(ExecResult::Continue))
+        }
+        A32Inst::Smmul { rd, rn, rm }
+        | A32Inst::Smmulr { rd, rn, rm }
+        | A32Inst::Smmla { rd, rn, rm, .. }
+        | A32Inst::Smmls { rd, rn, rm, .. } => {
+            let n = read_a32_reg(state, *rn, current_pc) as i32 as i64;
+            let m = read_a32_reg(state, *rm, current_pc) as i32 as i64;
+            let (acc, subtract, round) = match inst {
+                A32Inst::Smmla { ra, round, .. } => {
+                    (read_a32_reg(state, *ra, current_pc) << 32, false, *round)
+                }
+                A32Inst::Smmls { ra, round, .. } => {
+                    (read_a32_reg(state, *ra, current_pc) << 32, true, *round)
+                }
+                A32Inst::Smmul { .. } => (0, false, false),
+                A32Inst::Smmulr { .. } => (0, false, true),
+                _ => unreachable!("high-word multiply dispatch"),
+            };
+            let product = (n * m) as u64;
+            let result = if subtract {
+                acc.wrapping_sub(product)
+            } else {
+                acc.wrapping_add(product)
+            };
+            let result = result.wrapping_add(if round { 0x8000_0000 } else { 0 });
+            write_a32_reg(state, *rd, result >> 32);
+            Ok(Some(ExecResult::Continue))
+        }
+        A32Inst::Smuad { rd, rn, rm }
+        | A32Inst::Smuadx { rd, rn, rm }
+        | A32Inst::Smusd { rd, rn, rm }
+        | A32Inst::Smusdx { rd, rn, rm }
+        | A32Inst::Smlad { rd, rn, rm, .. }
+        | A32Inst::Smlsd { rd, rn, rm, .. } => {
+            let n = read_a32_reg(state, *rn, current_pc) as u32;
+            let m = read_a32_reg(state, *rm, current_pc) as u32;
+            let (exchange, acc) = match inst {
+                A32Inst::Smlad { exchange, ra, .. } | A32Inst::Smlsd { exchange, ra, .. } => (
+                    *exchange,
+                    read_a32_reg(state, *ra, current_pc) as i32 as i64,
+                ),
+                A32Inst::Smuadx { .. } | A32Inst::Smusdx { .. } => (true, 0),
+                A32Inst::Smuad { .. } | A32Inst::Smusd { .. } => (false, 0),
+                _ => unreachable!("dual multiply dispatch"),
+            };
+            let m = if exchange { m.rotate_right(16) } else { m };
+            let lo = (n as i16 as i64) * (m as i16 as i64);
+            let hi = ((n >> 16) as i16 as i64) * ((m >> 16) as i16 as i64);
+            let subtract = matches!(
+                inst,
+                A32Inst::Smusd { .. } | A32Inst::Smusdx { .. } | A32Inst::Smlsd { .. }
+            );
+            // Detect overflow of the complete sum, not an intermediate 32-bit sum.
+            let result = (if subtract { lo - hi } else { lo + hi }) + acc;
+            if result != result as i32 as i64 {
+                state.cpsr_extra |= CPSR_Q;
+            }
+            write_a32_reg(state, *rd, result as u32 as u64);
+            Ok(Some(ExecResult::Continue))
+        }
+        A32Inst::Smlald {
+            rd_lo,
+            rd_hi,
+            rn,
+            rm,
+            exchange,
+        }
+        | A32Inst::Smlsld {
+            rd_lo,
+            rd_hi,
+            rn,
+            rm,
+            exchange,
+        } => {
+            let n = read_a32_reg(state, *rn, current_pc) as u32;
+            let m = read_a32_reg(state, *rm, current_pc) as u32;
+            let m = if *exchange { m.rotate_right(16) } else { m };
+            let lo = (n as i16 as i64) * (m as i16 as i64);
+            let hi = ((n >> 16) as i16 as i64) * ((m >> 16) as i16 as i64);
+            let product = if matches!(inst, A32Inst::Smlsld { .. }) {
+                lo - hi
+            } else {
+                lo + hi
+            };
+            let acc = (read_a32_reg(state, *rd_hi, current_pc) << 32)
+                | u64::from(read_a32_reg(state, *rd_lo, current_pc) as u32);
+            let result = acc.wrapping_add(product as u64);
+            write_a32_reg(state, *rd_lo, result as u32 as u64);
+            write_a32_reg(state, *rd_hi, result >> 32);
             Ok(Some(ExecResult::Continue))
         }
         A32Inst::Usad8 { rd, rn, rm } => {
@@ -966,8 +571,7 @@ pub fn execute(
         } => {
             let n = read_a32_reg(state, *rn, current_pc) as u32;
             let d = read_a32_reg(state, *rd, current_pc) as u32;
-            let width = *widthminus1 as u32 + 1;
-            let mask = ((1u32 << width) - 1) << *lsbit;
+            let mask = (u32::MAX >> (31 - *widthminus1)) << *lsbit;
             let result = (d & !mask) | ((n << *lsbit) & mask);
             write_a32_reg(state, *rd, result as u64);
             Ok(Some(ExecResult::Continue))
@@ -978,8 +582,7 @@ pub fn execute(
             widthminus1,
         } => {
             let d = read_a32_reg(state, *rd, current_pc) as u32;
-            let width = *widthminus1 as u32 + 1;
-            let mask = ((1u32 << width) - 1) << *lsbit;
+            let mask = (u32::MAX >> (31 - *widthminus1)) << *lsbit;
             write_a32_reg(state, *rd, (d & !mask) as u64);
             Ok(Some(ExecResult::Continue))
         }
@@ -990,8 +593,7 @@ pub fn execute(
             widthminus1,
         } => {
             let n = read_a32_reg(state, *rn, current_pc) as u32;
-            let width = *widthminus1 as u32 + 1;
-            let mask = (1u32 << width) - 1;
+            let mask = u32::MAX >> (31 - *widthminus1);
             let result = (n >> *lsbit) & mask;
             write_a32_reg(state, *rd, result as u64);
             Ok(Some(ExecResult::Continue))
@@ -1003,11 +605,8 @@ pub fn execute(
             widthminus1,
         } => {
             let n = read_a32_reg(state, *rn, current_pc) as u32;
-            let width = *widthminus1 as u32 + 1;
-            let mask = (1u32 << width) - 1;
-            let result = ((n >> *lsbit) & mask) as i32;
-            let sign_extend = 32 - width;
-            let result = (result << sign_extend) >> sign_extend;
+            let sign_extend = 31 - *widthminus1;
+            let result = (((n >> *lsbit) << sign_extend) as i32) >> sign_extend;
             write_a32_reg(state, *rd, result as u32 as u64);
             Ok(Some(ExecResult::Continue))
         }

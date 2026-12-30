@@ -55,6 +55,78 @@ pub fn decode_misc(inst: u32) -> Result<A32Inst> {
     let bits_27_20 = (inst >> 20) & 0xFF;
     let bits_7_4 = (inst >> 4) & 0xF;
 
+    // Signed halfword multiply has bit 7 set and bit 4 clear, unlike MUL/MLA.
+    if inst & 0x0f90_0090 == 0x0100_0080 {
+        use A32Inst::*;
+        let rd = ((inst >> 16) & 15) as u8;
+        let ra = ((inst >> 12) & 15) as u8;
+        let rm = ((inst >> 8) & 15) as u8;
+        let rn = (inst & 15) as u8;
+        let n_high = inst & 0x20 != 0;
+        let m_high = inst & 0x40 != 0;
+        if [rd, rn, rm].contains(&15) {
+            return Ok(Unimplemented(inst));
+        }
+        return Ok(match (inst >> 21) & 3 {
+            0 if ra != 15 => SmlaHalf {
+                rd,
+                rn,
+                rm,
+                ra,
+                n_high,
+                m_high,
+            },
+            1 if !n_high && ra != 15 => Smlaw {
+                rd,
+                rn,
+                rm,
+                ra,
+                m_high,
+            },
+            1 if n_high && ra == 0 => Smulw { rd, rn, rm, m_high },
+            2 if ra != 15 && ra != rd => SmlalHalf {
+                rd_lo: ra,
+                rd_hi: rd,
+                rn,
+                rm,
+                n_high,
+                m_high,
+            },
+            3 if ra == 0 => SmulHalf {
+                rd,
+                rn,
+                rm,
+                n_high,
+                m_high,
+            },
+            _ => Unimplemented(inst),
+        });
+    }
+
+    if inst & 0x0f90_0ff0 == 0x0100_0050 {
+        let rd = ((inst >> 12) & 15) as u8;
+        let rn = ((inst >> 16) & 15) as u8;
+        let rm = (inst & 15) as u8;
+        if [rd, rn, rm].contains(&15) {
+            return Ok(A32Inst::Unimplemented(inst));
+        }
+        return Ok(match (inst >> 21) & 3 {
+            0 => A32Inst::Qadd { rd, rn, rm },
+            1 => A32Inst::Qsub { rd, rn, rm },
+            2 => A32Inst::Qdadd { rd, rn, rm },
+            _ => A32Inst::Qdsub { rd, rn, rm },
+        });
+    }
+    if inst & 0x0fff_0ff0 == 0x016f_0f10 {
+        let rd = ((inst >> 12) & 15) as u8;
+        let rm = (inst & 15) as u8;
+        return Ok(if rd == 15 || rm == 15 {
+            A32Inst::Unimplemented(inst)
+        } else {
+            A32Inst::Clz { rd, rm }
+        });
+    }
+
     // BX: bits[27:20]=00010010, bits[7:4]=0001
     if bits_27_20 == 0b0001_0010 && bits_7_4 == 0b0001 {
         let rm = (inst & 0xF) as u8;

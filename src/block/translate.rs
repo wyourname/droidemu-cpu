@@ -212,7 +212,8 @@ fn a32_terminates_block(inst: &A32Inst, group: A32OpGroup) -> bool {
         | A32Inst::Unimplemented(_) => true,
 
         // Any ARM/Thumb instruction that can write R15 (PC) ends the block.
-        A32Inst::AndReg { rd: 15, .. }
+        A32Inst::DataProcessing { rd: 15, .. }
+        | A32Inst::AndReg { rd: 15, .. }
         | A32Inst::EorReg { rd: 15, .. }
         | A32Inst::SubReg { rd: 15, .. }
         | A32Inst::RsbReg { rd: 15, .. }

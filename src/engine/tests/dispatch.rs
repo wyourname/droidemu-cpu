@@ -11,6 +11,61 @@ fn stable_memory() -> FastTestMemory {
 }
 
 #[test]
+fn indirect_a64_dispatch_preserves_stop_boundaries_and_empty_slot_faults() {
+    let mem = stable_memory();
+    let target = BASE + 0x100;
+    mem.write_words(BASE, &[0xd61f_0020]); // br x1
+    mem.write_words(target, &[0x9100_0400, 0x9100_0842, 0xd400_0841]);
+    let mut engine = ExecutionEngine::new(EngineConfig {
+        enable_jit: true,
+        jit_threshold: 0,
+    });
+    let mut initial = CpuState {
+        pc: BASE,
+        nzcv: 0xa000_0000,
+        ..Default::default()
+    };
+    initial.regs[0] = 10;
+    initial.regs[1] = target;
+    initial.regs[2] = 20;
+    let mut warm = initial.clone();
+    let (exit, ran) = engine.run(&mut warm, &mem, A64, u64::MAX, 0);
+    assert!(matches!(exit, RunExit::Svc { imm: 0x42, .. }));
+    assert_eq!((ran, warm.regs[0], warm.regs[2]), (4, 11, 22));
+
+    for retired in 1..=3 {
+        for budget_stop in [false, true] {
+            let mut state = initial.clone();
+            let until = if budget_stop {
+                u64::MAX
+            } else {
+                target + (retired - 1) as u64 * 4
+            };
+            let budget = if budget_stop { retired } else { 0 };
+            let before = engine.stats();
+            let (exit, ran) = engine.run(&mut state, &mem, A64, until, budget);
+            assert!(matches!(
+                (budget_stop, exit),
+                (true, RunExit::BudgetExhausted) | (false, RunExit::ReachedUntil)
+            ));
+            assert_eq!(ran, retired);
+            assert_eq!(state.pc, target + (retired - 1) as u64 * 4);
+            assert_eq!(state.regs[0], 10 + u64::from(retired >= 2));
+            assert_eq!(state.regs[2], 20 + 2 * u64::from(retired >= 3));
+            assert_eq!(state.nzcv, initial.nzcv);
+            if before.jit.native_enabled {
+                assert!(engine.stats().jit_entries > before.jit_entries);
+            }
+        }
+    }
+
+    initial.regs[1] = u64::MAX;
+    let (exit, ran) = engine.run(&mut initial, &mem, A64, 0, 16);
+    assert!(matches!(exit, RunExit::Fault { pc: u64::MAX, .. }));
+    assert_eq!((ran, initial.pc), (1, u64::MAX));
+}
+
+#[test]
 fn dispatch_matches_architecture_thumb_and_it_before_entering_code() {
     let mem = stable_memory();
     // The same bytes at BASE encode SVC #0x41 in Thumb and a different A64 SVC.
@@ -198,7 +253,9 @@ fn dispatch_eviction_recovers_native_chaining_on_reentry() {
     let pages = ((alias_offset + PAGE_SIZE) / PAGE_SIZE) as usize;
     let mut mem = FastTestMemory::new(BASE, pages, true);
     mem.space = Some(AddressSpaceId::fresh());
-    // Two-block loop split by a trap so native chaining goes through JitDispatchTable.
+    // Enter through BR X2 to probe the dispatch slot independently of static links.
+    let indirect = BASE + 0x40;
+    mem.write_words(indirect, &[0xd61f_0040]);
     // BASE:     add x0, x0, #1; b +8
     // BASE+8:   brk #0
     // BASE+12:  subs x1, x1, #1; b.ne BASE; svc #0x42
@@ -221,10 +278,11 @@ fn dispatch_eviction_recovers_native_chaining_on_reentry() {
         jit_threshold: 0,
     });
     let mut state = CpuState {
-        pc: BASE,
+        pc: indirect,
         ..Default::default()
     };
     state.regs[1] = 4;
+    state.regs[2] = BASE;
     let (exit, _) = engine.run(&mut state, &mem, A64, u64::MAX, 0);
     assert!(matches!(exit, RunExit::Svc { imm: 0x42, .. }), "{exit:?}");
 
@@ -233,7 +291,7 @@ fn dispatch_eviction_recovers_native_chaining_on_reentry() {
     let (exit, _) = engine.run(&mut state, &mem, A64, u64::MAX, 0);
     assert!(matches!(exit, RunExit::Svc { imm: 0x43, .. }), "{exit:?}");
 
-    // Re-entering BASE must refresh its dispatch slot so all 200 iterations chain natively.
+    // Re-enter BASE to refresh its slot and run the linked loop.
     let before = engine.stats();
     state.pc = BASE;
     state.regs[0] = 0;
@@ -243,6 +301,63 @@ fn dispatch_eviction_recovers_native_chaining_on_reentry() {
     assert_eq!((ran, state.regs[0], state.regs[1]), (801, 200, 0));
     if before.jit.native_enabled {
         assert_eq!(engine.stats().jit_entries - before.jit_entries, 1);
+    }
+
+    let before = engine.stats();
+    state.pc = indirect;
+    state.regs[1] = 1;
+    let (exit, ran) = engine.run(&mut state, &mem, A64, u64::MAX, 0);
+    assert!(matches!(exit, RunExit::Svc { imm: 0x42, .. }));
+    assert_eq!((ran, state.regs[0], state.regs[1]), (6, 201, 0));
+    if before.jit.native_enabled {
+        assert_eq!(engine.stats().jit_entries - before.jit_entries, 1);
+    }
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn a64_conditional_link_bypasses_colliding_dispatch_slot() {
+    use crate::jit::abi::JitDispatchTable;
+
+    let target = BASE + 0x4_0004;
+    assert_eq!(
+        JitDispatchTable::index(BASE, A64),
+        JitDispatchTable::index(target, A64)
+    );
+    let mut mem = FastTestMemory::new(BASE, 65, true);
+    mem.space = Some(AddressSpaceId::fresh());
+    // subs x1, x1, #1; b.ne target; brk #1
+    mem.write_words(BASE, &[0xf100_0421, 0x5420_0001, 0xd420_0020]);
+    mem.write_words(target, &[0x9100_0400, 0xd420_0040]); // add x0, x0, #1; brk #2
+    let mut engine = ExecutionEngine::new(EngineConfig {
+        enable_jit: true,
+        jit_threshold: 0,
+    });
+    for (pass, input) in [2, 1, 2, 1].into_iter().enumerate() {
+        let before = engine.stats();
+        let mut state = CpuState {
+            pc: BASE,
+            ..Default::default()
+        };
+        state.regs[1] = input;
+        let (exit, ran) = engine.run(&mut state, &mem, A64, u64::MAX, 0);
+        if input == 2 {
+            assert!(matches!(exit, RunExit::Brk { imm: 2, .. }));
+            assert_eq!(
+                (ran, state.pc, state.regs[0], state.nzcv),
+                (4, target + 4, 1, 0x2000_0000)
+            );
+        } else {
+            assert!(matches!(exit, RunExit::Brk { imm: 1, .. }));
+            assert_eq!(
+                (ran, state.pc, state.regs[0], state.nzcv),
+                (3, BASE + 8, 0, 0x6000_0000)
+            );
+        }
+        if before.jit.native_enabled && pass >= 2 {
+            assert_eq!(before.jit.compiled_blocks, 3);
+            assert_eq!(engine.stats().jit_entries - before.jit_entries, 1);
+        }
     }
 }
 

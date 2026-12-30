@@ -1,4 +1,4 @@
-use super::super::a32_inst::A32Inst;
+use super::super::a32_inst::{A32Inst, DataOperand, DataProcessingOp, ShiftAmount};
 use crate::error::Result;
 
 /// Decode a Thumb (16-bit) instruction.
@@ -236,6 +236,22 @@ fn decode_thumb_alu_register(inst: u16, setflags: bool) -> Result<A32Inst> {
             shift_imm: 0,
             s: setflags,
         }),
+        2 | 3 | 4 | 7 => Ok(A32Inst::DataProcessing {
+            op: DataProcessingOp::Mov,
+            rd: rdn,
+            rn: 0,
+            operand: DataOperand::ShiftedRegister {
+                rm: rdn,
+                shift_type: match op {
+                    2 => 0,
+                    3 => 1,
+                    4 => 2,
+                    _ => 3,
+                },
+                amount: ShiftAmount::Register(rm),
+            },
+            s: setflags,
+        }),
         5 => Ok(A32Inst::AdcReg {
             rd: rdn,
             rn: rdn,
@@ -459,6 +475,16 @@ fn decode_thumb_adr_add_sp_or_misc(inst: u16) -> Result<A32Inst> {
             _ => unreachable!(),
         };
     }
+    if inst & 0xff00 == 0xba00 {
+        let rd = (inst & 7) as u8;
+        let rn = ((inst >> 3) & 7) as u8;
+        return Ok(match (inst >> 6) & 3 {
+            0 => A32Inst::Rev { rd, rn },
+            1 => A32Inst::Rev16 { rd, rn },
+            3 => A32Inst::Revsh { rd, rn },
+            _ => A32Inst::Unimplemented(u32::from(inst)),
+        });
+    }
     if inst & 0xfe00 == 0xb400 {
         let register_list = (inst & 0xff) | if inst & 0x0100 != 0 { 1 << 14 } else { 0 };
         return Ok(A32Inst::Stmdb {
@@ -575,6 +601,32 @@ pub fn decode_thumb32(inst: u32) -> Result<A32Inst> {
     if hw1 & 0xff00 == 0xfb00 {
         return Ok(decode_thumb32_mul_div(inst, hw1, hw2));
     }
+    // FAxx is register data processing, not an F8/F9 load or store.
+    if hw1 & 0xff00 == 0xfa00 {
+        if let Some(decoded) = decode_thumb32_extend(inst) {
+            return decoded;
+        }
+        if hw1 & 0xff80 == 0xfa00 && hw2 & 0xf0f0 == 0xf000 {
+            let rm = (hw1 & 15) as u8;
+            let rd = ((hw2 >> 8) & 15) as u8;
+            let rs = (hw2 & 15) as u8;
+            if [rd, rm, rs].contains(&15) {
+                return Ok(A32Inst::Unimplemented(inst));
+            }
+            return Ok(A32Inst::DataProcessing {
+                op: DataProcessingOp::Mov,
+                rd,
+                rn: 0,
+                operand: DataOperand::ShiftedRegister {
+                    rm,
+                    shift_type: ((hw1 >> 5) & 3) as u8,
+                    amount: ShiftAmount::Register(rs),
+                },
+                s: hw1 & 0x10 != 0,
+            });
+        }
+        return Ok(super::media::decode_thumb_media(inst));
+    }
     if let Some(decoded) = super::neon::decode_thumb32(inst) {
         return decoded;
     }
@@ -639,13 +691,7 @@ pub fn decode_thumb32(inst: u32) -> Result<A32Inst> {
         0b11110 => decode_thumb32_hw1_11110(inst),
 
         // 0b11111: Plain DP / branches / load-store single
-        0b11111 => {
-            if let Some(decoded) = decode_thumb32_extend(inst) {
-                decoded
-            } else {
-                decode_thumb32_hw1_11111(inst)
-            }
-        }
+        0b11111 => decode_thumb32_hw1_11111(inst),
 
         _ => Ok(A32Inst::Unimplemented(inst)),
     }
@@ -1068,10 +1114,15 @@ fn decode_thumb32_extend(inst: u32) -> Option<Result<A32Inst>> {
 
     let rd = ((hw2 >> 8) & 0xf) as u8;
     let rm = (hw2 & 0xf) as u8;
+    if rd == 15 || rm == 15 {
+        return Some(Ok(A32Inst::Unimplemented(inst)));
+    }
     let rotate = ((hw2 >> 4) & 0x3) as u8;
     Some(match (hw1 >> 4) & 0x7 {
         0 => Ok(A32Inst::Sxth { rd, rm, rotate }),
         1 => Ok(A32Inst::Uxth { rd, rm, rotate }),
+        2 => Ok(A32Inst::Sxtb16 { rd, rm, rotate }),
+        3 => Ok(A32Inst::Uxtb16 { rd, rm, rotate }),
         4 => Ok(A32Inst::Sxtb { rd, rm, rotate }),
         5 => Ok(A32Inst::Uxtb { rd, rm, rotate }),
         _ => Ok(A32Inst::Unimplemented(inst)),
@@ -1086,7 +1137,9 @@ fn decode_thumb32_hw1_11110(inst: u32) -> Result<A32Inst> {
     let hw2 = (inst & 0xFFFF) as u16;
 
     if hw2 >> 15 == 0 {
-        // hw2[15] = 0: Data processing (modified immediate)
+        if hw1 & 0xff00 == 0xf300 {
+            return Ok(super::media::decode_thumb_media_imm(inst));
+        }
         decode_thumb32_dp_mod_imm(inst)
     } else if hw2 & 0x4000 != 0 {
         // Branch with link encodings have second-halfword bits[15:14] = 11.
@@ -1096,7 +1149,6 @@ fn decode_thumb32_hw1_11110(inst: u32) -> Result<A32Inst> {
         decode_thumb32_bcond(inst)
     } else {
         // Unconditional B.W: second-halfword bits[15:14] = 10, bit[12] = 1.
-        let _ = hw1;
         decode_thumb32_b_uncond(inst)
     }
 }
@@ -1136,6 +1188,17 @@ fn decode_thumb32_dp_reg(inst: u32) -> Result<A32Inst> {
     let imm2 = ((hw2 >> 6) & 0x3) as u8;
     let shift_imm = (imm3 << 2) | imm2;
 
+    if hw1 & 0xfff0 == 0xeac0 {
+        if hw2 & 0x8010 != 0 || [rd, rn, rm].contains(&15) {
+            return Ok(A32Inst::Unimplemented(inst));
+        }
+        let imm5 = shift_imm;
+        return Ok(if shift_type == 0 {
+            A32Inst::Pkhbt { rd, rn, rm, imm5 }
+        } else {
+            A32Inst::Pkhtb { rd, rn, rm, imm5 }
+        });
+    }
     match (opcode, rd, rn, s) {
         (0b0000, 15, _, true) => Ok(A32Inst::TstReg {
             rn,
@@ -1173,6 +1236,17 @@ fn decode_thumb32_dp_reg(inst: u32) -> Result<A32Inst> {
             rm,
             shift_type,
             shift_imm,
+            s,
+        }),
+        (0b0011, 0..=14, 0..=14, _) if rm != 15 => Ok(A32Inst::DataProcessing {
+            op: DataProcessingOp::Orn,
+            rd,
+            rn,
+            operand: DataOperand::ShiftedRegister {
+                rm,
+                shift_type,
+                amount: ShiftAmount::Immediate(shift_imm),
+            },
             s,
         }),
         (0b0000, _, _, _) => Ok(A32Inst::AndReg {
@@ -1267,7 +1341,40 @@ fn decode_thumb32_dp_mod_imm(inst: u32) -> Result<A32Inst> {
 
     // Modified immediate: pattern = hw1[10] : hw2[14:12]
     let pattern = (((hw1 >> 10) & 1) << 3) | ((hw2 >> 12) & 0x7);
-    let (imm, rotate) = t32_encode_imm(t32_expand_mod_imm(pattern, imm8));
+    if (matches!(pattern, 1..=3) && imm8 == 0)
+        || (rd == 15 && !(s && matches!(opcode, 0 | 4 | 8 | 13)))
+        || (rn == 15 && !matches!(opcode, 2 | 3))
+    {
+        return Ok(A32Inst::Unimplemented(inst));
+    }
+    let value = t32_expand_mod_imm(pattern, imm8);
+    // ARM immediate re-encoding preserves the value, not always Thumb's Carry.
+    // Keep expansion metadata for flag-setting rotated literals and ORN.
+    if (s && pattern & 0xc != 0 && matches!(opcode, 0..=4)) || (opcode == 3 && rn != 15) {
+        let op = match (opcode, rd, rn) {
+            (0, 15, _) => DataProcessingOp::Tst,
+            (4, 15, _) => DataProcessingOp::Teq,
+            (2, _, 15) => DataProcessingOp::Mov,
+            (3, _, 15) => DataProcessingOp::Mvn,
+            (0, _, _) => DataProcessingOp::And,
+            (1, _, _) => DataProcessingOp::Bic,
+            (2, _, _) => DataProcessingOp::Orr,
+            (3, _, _) => DataProcessingOp::Orn,
+            (4, _, _) => DataProcessingOp::Eor,
+            _ => unreachable!("logical modified-immediate opcode"),
+        };
+        return Ok(A32Inst::DataProcessing {
+            op,
+            rd: if rd == 15 { 0 } else { rd },
+            rn,
+            operand: DataOperand::Immediate {
+                value,
+                carry: (pattern & 0xc != 0).then_some(value >> 31 != 0),
+            },
+            s,
+        });
+    }
+    let (imm, rotate) = t32_encode_imm(value);
 
     match (opcode, rd, rn, s) {
         (0b0000, 15, _, true) => Ok(A32Inst::TstImm { rn, imm, rotate }),
@@ -1785,7 +1892,8 @@ fn decode_thumb32_mul_div(inst: u32, hw1: u16, hw2: u16) -> A32Inst {
     let ra = (hw2 >> 12) as u8;
     let op = (hw1 >> 4) & 15;
     let sub_op = (hw2 >> 4) & 15;
-    if rn == 15 || rm == 15 || rd == 15 {
+    // ARMv7 T32 multiply operands cannot name SP or PC; Ra=15 is an alias.
+    if [rn, rm, rd].iter().any(|&reg| reg == 13 || reg == 15) || ra == 13 {
         return Unimplemented(inst);
     }
     match (op, sub_op, ra) {
@@ -1803,8 +1911,94 @@ fn decode_thumb32_mul_div(inst: u32, hw1: u16, hw2: u16) -> A32Inst {
             s: false,
         },
         (0, 1, 0..=14) => Mls { rd, rn, rm, ra },
+        (1, 0..=3, 15) => SmulHalf {
+            rd,
+            rn,
+            rm,
+            n_high: sub_op & 2 != 0,
+            m_high: sub_op & 1 != 0,
+        },
+        (1, 0..=3, _) => SmlaHalf {
+            rd,
+            rn,
+            rm,
+            ra,
+            n_high: sub_op & 2 != 0,
+            m_high: sub_op & 1 != 0,
+        },
+        (2, 0, 15) => Smuad { rd, rn, rm },
+        (2, 1, 15) => Smuadx { rd, rn, rm },
+        (2, 0 | 1, _) => Smlad {
+            rd,
+            rn,
+            rm,
+            ra,
+            exchange: sub_op != 0,
+        },
+        (3, 0 | 1, 15) => Smulw {
+            rd,
+            rn,
+            rm,
+            m_high: sub_op != 0,
+        },
+        (3, 0 | 1, _) => Smlaw {
+            rd,
+            rn,
+            rm,
+            ra,
+            m_high: sub_op != 0,
+        },
+        (4, 0, 15) => Smusd { rd, rn, rm },
+        (4, 1, 15) => Smusdx { rd, rn, rm },
+        (4, 0 | 1, _) => Smlsd {
+            rd,
+            rn,
+            rm,
+            ra,
+            exchange: sub_op != 0,
+        },
+        (5, 0, 15) => Smmul { rd, rn, rm },
+        (5, 1, 15) => Smmulr { rd, rn, rm },
+        (5, 0 | 1, _) => Smmla {
+            rd,
+            rn,
+            rm,
+            ra,
+            round: sub_op != 0,
+        },
+        (6, 0 | 1, 0..=14) => Smmls {
+            rd,
+            rn,
+            rm,
+            ra,
+            round: sub_op != 0,
+        },
+        (7, 0, 15) => Usad8 { rd, rn, rm },
+        (7, 0, _) => Usada8 { rd, rn, rm, ra },
         (9, 15, 15) => Sdiv { rd, rn, rm },
         (11, 15, 15) => Udiv { rd, rn, rm },
+        (12, 8..=11, 0..=14) if ra != rd => SmlalHalf {
+            rd_lo: ra,
+            rd_hi: rd,
+            rn,
+            rm,
+            n_high: sub_op & 2 != 0,
+            m_high: sub_op & 1 != 0,
+        },
+        (12, 12 | 13, 0..=14) if ra != rd => Smlald {
+            rd_lo: ra,
+            rd_hi: rd,
+            rn,
+            rm,
+            exchange: sub_op & 1 != 0,
+        },
+        (13, 12 | 13, 0..=14) if ra != rd => Smlsld {
+            rd_lo: ra,
+            rd_hi: rd,
+            rn,
+            rm,
+            exchange: sub_op & 1 != 0,
+        },
         (8 | 10 | 12 | 14, 0, 0..=14) if ra != rd => {
             let (rd_lo, rd_hi) = (ra, rd);
             match op {
@@ -2138,6 +2332,85 @@ mod tests {
                 post_index: NeonPostIndex::None,
             }
         );
+    }
+
+    #[test]
+    fn decodes_thumb32_single_lane_structures_with_architectural_fields() {
+        let cases = [
+            (
+                0xf9a1_030d,
+                true,
+                0,
+                4,
+                1,
+                8,
+                0,
+                None,
+                NeonPostIndex::Immediate,
+            ),
+            (0xf9e1_f0ef, true, 31, 1, 1, 8, 7, None, NeonPostIndex::None),
+            (
+                0xf9c1_f8b2,
+                false,
+                31,
+                1,
+                1,
+                32,
+                1,
+                Some(32),
+                NeonPostIndex::Register(2),
+            ),
+            (
+                0xf9c1_d5f2,
+                false,
+                29,
+                2,
+                2,
+                16,
+                3,
+                Some(32),
+                NeonPostIndex::Register(2),
+            ),
+            (
+                0xf9c1_bacf,
+                false,
+                27,
+                3,
+                2,
+                32,
+                1,
+                None,
+                NeonPostIndex::None,
+            ),
+            (
+                0xf9e1_9bed,
+                true,
+                25,
+                4,
+                2,
+                32,
+                1,
+                Some(128),
+                NeonPostIndex::Immediate,
+            ),
+        ];
+        for (encoding, load, vd, count, stride, bits, lane, alignment_bits, post_index) in cases {
+            assert_eq!(
+                decode_thumb32(encoding).unwrap(),
+                A32Inst::NeonLoadStoreStructures {
+                    mode: NeonStructureMode::SingleLane { load, lane },
+                    vd,
+                    rn: 1,
+                    structure_count: count,
+                    register_count: count,
+                    register_stride: stride,
+                    element_bits: bits,
+                    alignment_bits,
+                    post_index,
+                },
+                "encoding={encoding:#010x}"
+            );
+        }
     }
 
     #[test]

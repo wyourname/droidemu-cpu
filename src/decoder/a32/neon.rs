@@ -15,6 +15,9 @@ pub fn decode_a32(inst: u32) -> Option<Result<A32Inst>> {
     if let Some(decoded) = decode_load_duplicate_structures(inst) {
         return Some(Ok(decoded));
     }
+    if let Some(decoded) = decode_load_store_single_lane_structures(inst) {
+        return Some(Ok(decoded));
+    }
     if let Some(decoded) = decode_load_store_multiple_structures(inst) {
         return Some(Ok(decoded));
     }
@@ -385,6 +388,73 @@ fn decode_load_store_multiple_structures(inst: u32) -> Option<A32Inst> {
         rn,
         structure_count,
         register_count,
+        register_stride,
+        element_bits: 8u8 << size,
+        alignment_bits,
+        post_index,
+    })
+}
+
+fn decode_load_store_single_lane_structures(inst: u32) -> Option<A32Inst> {
+    if inst & 0x0f90_0000 != 0x0480_0000 {
+        return None;
+    }
+
+    let size = ((inst >> 10) & 0x3) as u8;
+    // Size 11 loads were handled by the duplicate decoder. Stores are
+    // unallocated and must not fall through to the generic Thumb decoder.
+    if size == 3 {
+        return Some(A32Inst::Unimplemented(inst));
+    }
+    let structure_count = ((inst >> 8) & 0x3) as u8 + 1;
+    let index_align = ((inst >> 4) & 0xf) as u8;
+    let lane = index_align >> (size + 1);
+    let register_stride = if structure_count == 1 || size == 0 {
+        1
+    } else {
+        1 + ((index_align >> size) & 1)
+    };
+    let aligned = index_align & 1 != 0;
+    // The low index_align bits encode alignment and (for 16/32-bit lists)
+    // register spacing. Reject reserved combinations before constructing IR.
+    let alignment_bits = match (structure_count, size) {
+        (1, 0) if !aligned => None,
+        (1, 1) if index_align & 2 == 0 => aligned.then_some(16),
+        (1, 2) if index_align & 7 == 0 => None,
+        (1, 2) if index_align & 7 == 3 => Some(32),
+        (2, 0) => aligned.then_some(16),
+        (2, 1) => aligned.then_some(32),
+        (2, 2) if index_align & 2 == 0 => aligned.then_some(64),
+        (3, 0 | 1) if !aligned => None,
+        (3, 2) if index_align & 3 == 0 => None,
+        (4, 0) => aligned.then_some(32),
+        (4, 1) => aligned.then_some(64),
+        (4, 2) if index_align & 3 == 0 => None,
+        (4, 2) if index_align & 3 == 1 => Some(64),
+        (4, 2) if index_align & 3 == 2 => Some(128),
+        _ => return Some(A32Inst::Unimplemented(inst)),
+    };
+    let vd = simd_reg(inst, 12, 22);
+    let rn = ((inst >> 16) & 0xf) as u8;
+    let last_register = vd as u16 + (structure_count as u16 - 1) * register_stride as u16;
+    if rn == 15 || last_register >= 32 {
+        return Some(A32Inst::Unimplemented(inst));
+    }
+
+    let post_index = match (inst & 0xf) as u8 {
+        15 => NeonPostIndex::None,
+        13 => NeonPostIndex::Immediate,
+        register => NeonPostIndex::Register(register),
+    };
+    Some(A32Inst::NeonLoadStoreStructures {
+        mode: NeonStructureMode::SingleLane {
+            load: (inst >> 21) & 1 != 0,
+            lane,
+        },
+        vd,
+        rn,
+        structure_count,
+        register_count: structure_count,
         register_stride,
         element_bits: 8u8 << size,
         alignment_bits,

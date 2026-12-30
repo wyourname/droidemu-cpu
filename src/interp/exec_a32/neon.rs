@@ -35,14 +35,18 @@ pub fn execute(
     } = inst
     {
         let load = match mode {
-            NeonStructureMode::Multiple { load } => *load,
+            NeonStructureMode::Multiple { load } | NeonStructureMode::SingleLane { load, .. } => {
+                *load
+            }
             NeonStructureMode::Duplicate => true,
         };
         let base = read_a32_reg(state, *rn, current_pc);
         let element_bytes = (*element_bits / 8) as usize;
         let transfer_size = match mode {
             NeonStructureMode::Multiple { .. } => *register_count as usize * 8,
-            NeonStructureMode::Duplicate => *structure_count as usize * element_bytes,
+            NeonStructureMode::SingleLane { .. } | NeonStructureMode::Duplicate => {
+                *structure_count as usize * element_bytes
+            }
         };
         let registers_per_structure = *register_count as usize / *structure_count as usize;
         let writeback_offset = match post_index {
@@ -72,11 +76,17 @@ pub fn execute(
             return Ok(Some(ExecResult::Continue));
         }
 
+        let lanes = match mode {
+            NeonStructureMode::SingleLane { lane, .. } => *lane as usize..*lane as usize + 1,
+            NeonStructureMode::Multiple { .. } | NeonStructureMode::Duplicate => {
+                0..8 / element_bytes
+            }
+        };
         for chunk in 0..registers_per_structure {
             for structure in 0..*structure_count as usize {
                 let logical = structure * registers_per_structure + chunk;
                 let physical = *vd as usize + logical * *register_stride as usize;
-                if !load {
+                if !load || matches!(mode, NeonStructureMode::SingleLane { .. }) {
                     register_bytes[logical] = state.read_vreg(physical as u8).to_le_bytes();
                 }
             }
@@ -93,6 +103,7 @@ pub fn execute(
                 element_bytes,
                 *structure_count as usize,
                 registers_per_structure,
+                lanes,
             );
             for chunk in 0..registers_per_structure {
                 for structure in 0..*structure_count as usize {
@@ -102,13 +113,14 @@ pub fn execute(
                 }
             }
         } else {
-            // Assemble the complete structure first and publish it with one
-            // memory callback, matching the all-or-fault register semantics.
+            // Publish the assembled structure with one callback. A failing
+            // callback may commit memory partially, but never base writeback.
             let (buf, byte_len) = gather_structures(
                 &register_bytes,
                 element_bytes,
                 *structure_count as usize,
                 registers_per_structure,
+                lanes,
             );
             mem.write_bytes(base, &buf[..byte_len])?;
         }
@@ -250,8 +262,9 @@ fn scatter_structures(
     element_bytes: usize,
     structure_count: usize,
     registers_per_structure: usize,
+    lanes: std::ops::Range<usize>,
 ) {
-    let lanes_per_register = 8 / element_bytes;
+    let lanes_per_register = lanes.len();
     for chunk in 0..registers_per_structure {
         for lane in 0..lanes_per_register {
             for structure in 0..structure_count {
@@ -259,7 +272,7 @@ fn scatter_structures(
                 let memory_offset = ((chunk * lanes_per_register + lane) * structure_count
                     + structure)
                     * element_bytes;
-                let register_offset = lane * element_bytes;
+                let register_offset = (lanes.start + lane) * element_bytes;
                 registers[logical][register_offset..register_offset + element_bytes]
                     .copy_from_slice(&memory[memory_offset..memory_offset + element_bytes]);
             }
@@ -272,9 +285,10 @@ fn gather_structures(
     element_bytes: usize,
     structure_count: usize,
     registers_per_structure: usize,
+    lanes: std::ops::Range<usize>,
 ) -> ([u8; 32], usize) {
-    let lanes_per_register = 8 / element_bytes;
-    let total_bytes = registers.len() * 8;
+    let lanes_per_register = lanes.len();
+    let total_bytes = registers.len() * lanes_per_register * element_bytes;
     let mut memory = [0u8; 32];
     for chunk in 0..registers_per_structure {
         for lane in 0..lanes_per_register {
@@ -283,7 +297,7 @@ fn gather_structures(
                 let memory_offset = ((chunk * lanes_per_register + lane) * structure_count
                     + structure)
                     * element_bytes;
-                let register_offset = lane * element_bytes;
+                let register_offset = (lanes.start + lane) * element_bytes;
                 memory[memory_offset..memory_offset + element_bytes].copy_from_slice(
                     &registers[logical][register_offset..register_offset + element_bytes],
                 );
@@ -716,6 +730,85 @@ mod tests {
         assert_eq!(state.read_vreg(0), 0x1111_2222_3333_4444);
         assert_eq!(state.read_vreg(1), 0x5555_6666_7777_8888);
         assert_eq!(state.regs[0], 0xdead_0000);
+    }
+
+    #[test]
+    fn vld4_byte_lane_reads_four_bytes_and_preserves_every_other_lane() {
+        for (thumb, encoding) in [(false, 0xf4a1_030d), (true, 0xf9a1_030d)] {
+            let memory = TestMemory::new(0x1003, vec![0x11, 0x22, 0x33, 0x44]);
+            let mut state = CpuState {
+                vregs: [[0x8877_6655_4433_2210, 0x1234_5678_9abc_def0]; 32],
+                sp: 0x9000,
+                ..CpuState::default()
+            };
+            state.regs[1] = 0x1003;
+            let mut expected = state.vregs;
+            expected[0][0] = 0x8877_6655_4433_2211;
+            expected[1][0] = 0x8877_6655_4433_2222;
+            expected[2][0] = 0x8877_6655_4433_2233;
+            expected[3][0] = 0x8877_6655_4433_2244;
+            let inst = if thumb {
+                crate::decoder::decode_thumb32(encoding).unwrap()
+            } else {
+                crate::decoder::decode_a32(encoding).unwrap()
+            };
+
+            assert_eq!(
+                execute(&mut state, &inst, &memory, 0).unwrap(),
+                Some(ExecResult::Continue)
+            );
+            assert_eq!(state.vregs, expected);
+            assert_eq!(state.regs[1], 0x1007);
+            assert_eq!(state.sp, 0x9000); // Rm=13 is immediate writeback, not SP.
+            assert_eq!(*memory.bytes.borrow(), [0x11, 0x22, 0x33, 0x44]);
+        }
+    }
+
+    #[test]
+    fn single_lane_post_index_reads_aliased_base_before_writeback() {
+        // VLD4/VST4.32 {d4[1],d6[1],d8[1],d10[1]}, [r1], r1
+        for (encoding, load) in [(0xf4a1_4bc1, true), (0xf481_4bc1, false)] {
+            let memory = TestMemory::new(0x1003, (1u8..=16).collect());
+            let mut state = CpuState::default();
+            state.regs[1] = 0x1003;
+            state.vregs = [[0xaabb_ccdd_1122_3344, 0x0123_4567_89ab_cdef]; 32];
+            state.write_vreg(4, 0x4433_2211_8877_6655);
+            state.write_vreg(6, 0x8877_6655_4433_2211);
+            state.write_vreg(8, 0xccbb_aa99_0f1e_2d3c);
+            state.write_vreg(10, 0x00ff_eedd_4b5a_6978);
+            let mut expected = state.vregs;
+            if load {
+                expected[4][0] = 0x0403_0201_8877_6655;
+                expected[6][0] = 0x0807_0605_4433_2211;
+                expected[8][0] = 0x0c0b_0a09_0f1e_2d3c;
+                expected[10][0] = 0x100f_0e0d_4b5a_6978;
+            }
+
+            let inst = crate::decoder::decode_a32(encoding).unwrap();
+            execute(&mut state, &inst, &memory, 0).unwrap();
+            assert_eq!(state.regs[1], 0x2006);
+            assert_eq!(state.vregs, expected);
+            let expected_bytes = if load {
+                [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+            } else {
+                [
+                    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                    0xee, 0xff, 0x00,
+                ]
+            };
+            assert_eq!(*memory.bytes.borrow(), expected_bytes);
+        }
+    }
+
+    #[test]
+    fn single_lane_immediate_writeback_wraps_at_32_bits() {
+        let memory = TestMemory::new(0xffff_fffc, vec![1, 2, 3, 4]);
+        let mut state = CpuState::default();
+        state.regs[1] = 0xffff_fffc;
+        let inst = crate::decoder::decode_a32(0xf4a1_030d).unwrap();
+        execute(&mut state, &inst, &memory, 0).unwrap();
+        assert_eq!(state.regs[1], 0);
+        assert_eq!(&state.vregs[..4], &[[1, 0], [2, 0], [3, 0], [4, 0]]);
     }
 
     #[test]

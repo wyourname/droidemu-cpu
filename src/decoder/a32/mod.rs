@@ -60,12 +60,20 @@ fn decode_a32_inner(inst: u32) -> Result<A32Inst> {
 
     match op0 {
         0b000 => {
-            if op2 == 0x9 {
+            if inst & 0x0f90_0090 == 0x0100_0080 {
+                system::decode_misc(inst)
+            } else if op2 == 0x9 {
                 multiply::decode_multiply(inst)
             } else if (op2 & 0x9) == 0x9 {
                 load_store::decode_extra_load_store(inst)
             } else if (op2 & 0x1) == 1 {
-                system::decode_misc(inst)
+                // Register-controlled Operand2 shares bit 4 with misc ops.
+                // Test/compare opcodes with S=0 select the misc encoding space.
+                if inst & 0x0190_0000 == 0x0100_0000 {
+                    system::decode_misc(inst)
+                } else {
+                    dp::decode_dp_reg(inst)
+                }
             } else {
                 let opcode = (inst >> 21) & 0xF;
                 let rn = (inst >> 16) & 0xF;
@@ -82,7 +90,7 @@ fn decode_a32_inner(inst: u32) -> Result<A32Inst> {
             if (op2 & 0x1) == 0 {
                 load_store::decode_load_store_reg(inst)
             } else {
-                media::decode_media(inst)
+                Ok(media::decode_media(inst))
             }
         }
         0b100 => load_store::decode_load_store_multiple(inst),
@@ -473,6 +481,236 @@ mod tests {
         ];
         for (encoding, expected) in cases {
             assert_eq!(decode_a32(encoding).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn decodes_single_lane_structure_loads_and_stores() {
+        // Assembled ARM encodings, including the last legal D register/lane.
+        let cases = [
+            (
+                0xf4a1_030d,
+                0xf481_030d,
+                0,
+                4,
+                1,
+                8,
+                0,
+                None,
+                NeonPostIndex::Immediate,
+            ),
+            (
+                0xf4e1_f0ef,
+                0xf4c1_f0ef,
+                31,
+                1,
+                1,
+                8,
+                7,
+                None,
+                NeonPostIndex::None,
+            ),
+            (
+                0xf4e1_f4dd,
+                0xf4c1_f4dd,
+                31,
+                1,
+                1,
+                16,
+                3,
+                Some(16),
+                NeonPostIndex::Immediate,
+            ),
+            (
+                0xf4e1_f8b2,
+                0xf4c1_f8b2,
+                31,
+                1,
+                1,
+                32,
+                1,
+                Some(32),
+                NeonPostIndex::Register(2),
+            ),
+            (
+                0xf4e1_e1fd,
+                0xf4c1_e1fd,
+                30,
+                2,
+                1,
+                8,
+                7,
+                Some(16),
+                NeonPostIndex::Immediate,
+            ),
+            (
+                0xf4e1_d5f2,
+                0xf4c1_d5f2,
+                29,
+                2,
+                2,
+                16,
+                3,
+                Some(32),
+                NeonPostIndex::Register(2),
+            ),
+            (
+                0xf4e1_d9df,
+                0xf4c1_d9df,
+                29,
+                2,
+                2,
+                32,
+                1,
+                Some(64),
+                NeonPostIndex::None,
+            ),
+            (
+                0xf4e1_d2e2,
+                0xf4c1_d2e2,
+                29,
+                3,
+                1,
+                8,
+                7,
+                None,
+                NeonPostIndex::Register(2),
+            ),
+            (
+                0xf4e1_b6ed,
+                0xf4c1_b6ed,
+                27,
+                3,
+                2,
+                16,
+                3,
+                None,
+                NeonPostIndex::Immediate,
+            ),
+            (
+                0xf4e1_bacf,
+                0xf4c1_bacf,
+                27,
+                3,
+                2,
+                32,
+                1,
+                None,
+                NeonPostIndex::None,
+            ),
+            (
+                0xf4e1_c3ff,
+                0xf4c1_c3ff,
+                28,
+                4,
+                1,
+                8,
+                7,
+                Some(32),
+                NeonPostIndex::None,
+            ),
+            (
+                0xf4e1_97f2,
+                0xf4c1_97f2,
+                25,
+                4,
+                2,
+                16,
+                3,
+                Some(64),
+                NeonPostIndex::Register(2),
+            ),
+            (
+                0xf4e1_9bdd,
+                0xf4c1_9bdd,
+                25,
+                4,
+                2,
+                32,
+                1,
+                Some(64),
+                NeonPostIndex::Immediate,
+            ),
+            (
+                0xf4e1_9bed,
+                0xf4c1_9bed,
+                25,
+                4,
+                2,
+                32,
+                1,
+                Some(128),
+                NeonPostIndex::Immediate,
+            ),
+        ];
+        for (load_word, store_word, vd, count, stride, bits, lane, alignment_bits, post_index) in
+            cases
+        {
+            for (encoding, load) in [(load_word, true), (store_word, false)] {
+                assert_eq!(
+                    decode_a32(encoding).unwrap(),
+                    A32Inst::NeonLoadStoreStructures {
+                        mode: NeonStructureMode::SingleLane { load, lane },
+                        vd,
+                        rn: 1,
+                        structure_count: count,
+                        register_count: count,
+                        register_stride: stride,
+                        element_bits: bits,
+                        alignment_bits,
+                        post_index,
+                    },
+                    "encoding={encoding:#010x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_reserved_single_lane_fields_and_register_list_overflow() {
+        for load_word in [
+            0xf4a1_001f, // VLD1.8: reserved alignment bit
+            0xf4a1_042f, // VLD1.16: no register-spacing bit
+            0xf4a1_081f, // VLD1.32: alignment must be 000 or 011
+            0xf4a1_082f,
+            0xf4a1_084f,
+            0xf4a1_092f, // VLD2.32: index_align<1> is reserved
+            0xf4a1_021f, // VLD3 does not encode explicit alignment
+            0xf4a1_061f,
+            0xf4a1_0a1f,
+            0xf4a1_0a2f,
+            0xf4a1_0b3f, // VLD4.32: alignment 11 is unallocated
+            0xf4af_030d, // Rn = PC
+            0xf4e1_f10f, // D31,D32
+            0xf4e1_e52f, // D30,D32
+            0xf4e1_e20f, // D30,D31,D32
+            0xf4e1_c62f, // D28,D30,D32
+            0xf4e1_d30f, // D29-D32
+            0xf4e1_ab4f, // D26,D28,D30,D32
+        ] {
+            for encoding in [load_word, load_word & !(1 << 21)] {
+                assert_eq!(
+                    decode_a32(encoding).unwrap(),
+                    A32Inst::Unimplemented(encoding)
+                );
+                let thumb = 0xf900_0000 | (encoding & 0x00ff_ffff);
+                assert_eq!(
+                    decode_thumb32(thumb).unwrap(),
+                    A32Inst::Unimplemented(thumb)
+                );
+            }
+        }
+        // Size 11 is the load-duplicate class, never a 64-bit single-lane store.
+        for encoding in [0xf481_0c0f, 0xf481_0d0f, 0xf481_0e0f, 0xf481_0f0f] {
+            assert_eq!(
+                decode_a32(encoding).unwrap(),
+                A32Inst::Unimplemented(encoding)
+            );
+            let thumb = 0xf900_0000 | (encoding & 0x00ff_ffff);
+            assert_eq!(
+                decode_thumb32(thumb).unwrap(),
+                A32Inst::Unimplemented(thumb)
+            );
         }
     }
 

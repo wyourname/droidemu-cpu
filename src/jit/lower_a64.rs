@@ -430,14 +430,22 @@ impl A64Lowerer {
         offsets::STATE_VREGS + i32::from(reg) * 16
     }
 
+    fn store_scalar_fp(&mut self, rd: u8, is_64: bool, src: Xmm) {
+        let off = Self::vreg_offset(rd);
+        self.a.mov_scalar_mr_xmm(is_64, Reg::Rbx, off, src);
+        if !is_64 {
+            self.a.mov32_mi(Reg::Rbx, off + 4, 0);
+        }
+        self.a.mov64_mi32(Reg::Rbx, off + 8, 0);
+    }
+
     fn emit_scalar_fp(&mut self, rd: u8, rn: u8, rm: u8, is_64: bool, opcode: u8) {
         self.a
             .mov_scalar_xmm_rm(is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(rn));
         self.a
             .mov_scalar_xmm_rm(is_64, Xmm::Xmm1, Reg::Rbx, Self::vreg_offset(rm));
         self.a.scalar_fp_rr(is_64, opcode, Xmm::Xmm0, Xmm::Xmm1);
-        self.a
-            .mov_scalar_mr_xmm(is_64, Reg::Rbx, Self::vreg_offset(rd), Xmm::Xmm0);
+        self.store_scalar_fp(rd, is_64, Xmm::Xmm0);
     }
 
     fn emit_scalar_fp_unary(
@@ -463,8 +471,7 @@ impl A64Lowerer {
         } else {
             self.a.scalar_fp_unary_rr(is_64, opcode, Xmm::Xmm0);
         }
-        self.a
-            .mov_scalar_mr_xmm(is_64, Reg::Rbx, Self::vreg_offset(rd), Xmm::Xmm0);
+        self.store_scalar_fp(rd, is_64, Xmm::Xmm0);
     }
 
     fn emit_fp_to_gp(&mut self, rd: u8, rn: u8, is_64: bool) {
@@ -671,8 +678,7 @@ impl A64Lowerer {
             A64Inst::FmovReg { rd, rn, is_64 } => {
                 self.a
                     .mov_scalar_xmm_rm(*is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(*rn));
-                self.a
-                    .mov_scalar_mr_xmm(*is_64, Reg::Rbx, Self::vreg_offset(*rd), Xmm::Xmm0);
+                self.store_scalar_fp(*rd, *is_64, Xmm::Xmm0);
                 false
             }
             A64Inst::FmovFromGp { rd, rn, is_64 } => {

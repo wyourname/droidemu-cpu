@@ -24,11 +24,8 @@ pub fn execute(
 
         // ===== Status Register =====
         A32Inst::Mrs { rd, r } => {
-            if *r {
-                write_a32_reg(state, *rd, 0);
-            } else {
-                write_a32_reg(state, *rd, state.nzcv as u64);
-            }
+            let value = if *r { 0 } else { u64::from(state.read_cpsr()) };
+            write_a32_reg(state, *rd, value);
             Ok(Some(ExecResult::Continue))
         }
         A32Inst::Msr {
@@ -144,6 +141,51 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(err, crate::error::CpuError::Unimplemented(_)));
+    }
+
+    #[test]
+    fn mrs_msr_and_sel_preserve_cpsr_extra_bits() {
+        let mut state = CpuState::default();
+        state.write_cpsr(0xa80a_0010);
+        state.regs[0] = 0x5000_0000;
+        state.regs[2] = 0xc000_0000;
+        let mrs = crate::decoder::decode_a32(0xe10f_3000).unwrap(); // mrs r3, cpsr
+        execute(&mut state, &mrs, &NoMemory, 0x1000).unwrap();
+        assert_eq!(state.regs[3], 0xa80a_0010);
+
+        for (inst, expected) in [
+            (
+                A32Inst::Msr {
+                    r: 0,
+                    mask: 1,
+                    field_mask: 8,
+                },
+                0x580a_0010,
+            ),
+            (A32Inst::MsrReg { rm: 2, mask: 1 }, 0xc80a_0010),
+            (A32Inst::MsrReg { rm: 0, mask: 0 }, 0xc80a_0010),
+        ] {
+            execute(&mut state, &inst, &NoMemory, 0x1000).unwrap();
+            execute(&mut state, &mrs, &NoMemory, 0x1004).unwrap();
+            assert_eq!(state.regs[3], expected);
+            assert_eq!(state.cpsr_extra, 0x080a_0010);
+        }
+        execute(
+            &mut state,
+            &A32Inst::Mrs { rd: 3, r: true },
+            &NoMemory,
+            0x1008,
+        )
+        .unwrap();
+        assert_eq!(state.regs[3], 0); // Preserve the existing unmodeled SPSR behavior.
+        assert_eq!(state.read_cpsr(), 0xc80a_0010);
+
+        state.regs[1] = 0x1122_3344;
+        state.regs[2] = 0xaabb_ccdd;
+        let sel = crate::decoder::decode_a32(0xe681_4fb2).unwrap(); // sel r4,r1,r2
+        super::super::execute_one_a32(&mut state, &sel, &NoMemory, 0x100c).unwrap();
+        assert_eq!(state.regs[4], 0x11bb_33dd);
+        assert_eq!(state.read_cpsr(), 0xc80a_0010);
     }
 
     #[test]

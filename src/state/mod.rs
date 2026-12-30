@@ -74,6 +74,8 @@ pub struct CpuState {
     /// ARM32 Thumb ITSTATE. Bits `[7:4]` hold the current condition and bits
     /// `[4:0]` shift as each instruction in the block completes.
     pub itstate: u8,
+    /// ARM32 CPSR bits other than NZCV, T and ITSTATE, preserved across flag updates.
+    pub cpsr_extra: u32,
 }
 
 impl Default for CpuState {
@@ -92,6 +94,7 @@ impl Default for CpuState {
             halted: false,
             thumb_mode: false,
             itstate: 0,
+            cpsr_extra: 0,
         }
     }
 }
@@ -112,6 +115,7 @@ impl Clone for CpuState {
             halted: self.halted,
             thumb_mode: self.thumb_mode,
             itstate: self.itstate,
+            cpsr_extra: self.cpsr_extra,
         }
     }
 }
@@ -145,6 +149,21 @@ impl CpuState {
 
     pub fn advance_it_state(&mut self) {
         self.itstate = Self::next_itstate(self.itstate);
+    }
+
+    pub fn read_cpsr(&self) -> u32 {
+        (self.nzcv & 0xf000_0000)
+            | self.cpsr_extra
+            | self.cpsr_it_bits()
+            | (u32::from(self.thumb_mode) << 5)
+    }
+
+    pub fn write_cpsr(&mut self, cpsr: u32) {
+        self.nzcv = cpsr & 0xf000_0000;
+        self.thumb_mode = cpsr & 0x20 != 0;
+        self.set_itstate_from_cpsr(cpsr);
+        // NZCV[31:28], IT[26:25,15:10] and T[5] have separate live fields.
+        self.cpsr_extra = cpsr & !0xf600_fc20;
     }
 
     pub fn cpsr_it_bits(&self) -> u32 {
@@ -231,6 +250,11 @@ impl CpuState {
         }
     }
 
+    /// Commit an A64 scalar result without preserving any other V-register lanes.
+    pub(crate) fn write_sreg_a64(&mut self, reg: u8, val: f32) {
+        self.write_vreg128(reg, u64::from(val.to_bits()), 0);
+    }
+
     /// Read FP register as f64 (from lower 64 bits of vreg).
     pub fn read_dreg(&self, reg: u8) -> f64 {
         f64::from_bits(self.read_vreg(reg))
@@ -239,6 +263,10 @@ impl CpuState {
     /// Write FP register as f64 (to lower 64 bits of vreg).
     pub fn write_dreg(&mut self, reg: u8, val: f64) {
         self.write_vreg(reg, val.to_bits());
+    }
+
+    pub(crate) fn write_dreg_a64(&mut self, reg: u8, val: f64) {
+        self.write_vreg128(reg, val.to_bits(), 0);
     }
 
     /// Read system register by encoding.
@@ -364,6 +392,67 @@ mod tests {
         assert_eq!(restored.itstate, 0x88);
         restored.advance_it_state();
         assert_eq!(restored.itstate, 0);
+    }
+
+    #[test]
+    fn cpsr_round_trip_keeps_extra_bits_separate_from_live_flags_and_itstate() {
+        let mut state = CpuState::default();
+        assert_eq!(state.read_cpsr(), 0);
+        state.write_cpsr(0xae0a_9830);
+        assert_eq!(state.read_cpsr(), 0xae0a_9830);
+        assert_eq!(state.nzcv, 0xa000_0000);
+        assert_eq!(state.cpsr_extra, 0x080a_0010);
+        assert_eq!((state.thumb_mode, state.itstate), (true, 0x9b));
+
+        state.advance_it_state();
+        assert_eq!(state.read_cpsr(), 0xac0a_9430);
+        state.write_cpsr(0);
+        assert_eq!(state.read_cpsr(), 0);
+        assert_eq!(state.cpsr_extra, 0);
+        assert_eq!((state.thumb_mode, state.itstate), (false, 0));
+    }
+
+    #[test]
+    fn cpsr_extra_survives_alu_flag_updates_and_context_restore() {
+        let mut state = CpuState::default();
+        state.write_cpsr(0xa80a_0010);
+        state.add_flags_32(u32::MAX, 1, 0);
+        assert_eq!(state.nzcv, 0x6000_0000);
+        assert_eq!(state.read_cpsr(), 0x680a_0010);
+        let context = state.context_save();
+        state.write_cpsr(0);
+        state.context_restore(&context);
+        assert_eq!(state.read_cpsr(), 0x680a_0010);
+        assert_eq!(state.cpsr_extra, 0x080a_0010);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn cpsr_extra_uses_tail_padding_without_moving_existing_state_fields() {
+        use std::mem::{offset_of, size_of};
+
+        assert_eq!(size_of::<CpuState>(), 840);
+        assert_eq!(
+            [
+                offset_of!(CpuState, regs),
+                offset_of!(CpuState, sp),
+                offset_of!(CpuState, pc),
+                offset_of!(CpuState, nzcv),
+                offset_of!(CpuState, fpcr),
+                offset_of!(CpuState, fpsr),
+                offset_of!(CpuState, tpidr_el0),
+                offset_of!(CpuState, tpidrro_el0),
+                offset_of!(CpuState, vregs),
+                offset_of!(CpuState, exclusive),
+                offset_of!(CpuState, halted),
+                offset_of!(CpuState, thumb_mode),
+                offset_of!(CpuState, itstate),
+                offset_of!(CpuState, cpsr_extra),
+            ],
+            [
+                0, 248, 256, 264, 268, 272, 280, 288, 296, 808, 832, 833, 834, 836
+            ]
+        );
     }
 
     #[test]

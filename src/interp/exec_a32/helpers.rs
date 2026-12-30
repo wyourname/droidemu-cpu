@@ -1,4 +1,5 @@
-use crate::state::CpuState;
+use crate::ir::Width;
+use crate::state::{C_FLAG, CpuState, V_FLAG};
 
 /// ARM32 register constants
 pub const REG_SP: u8 = 13;
@@ -47,35 +48,76 @@ pub fn write_a32_reg(state: &mut CpuState, reg: u8, value: u64) {
     }
 }
 
-/// Apply barrel shifter operation to a value.
-/// shift_type: 0=LSL, 1=LSR, 2=ASR, 3=ROR
+/// Apply an immediate shift where the caller does not consume Carry.
+/// RRX users must supply the guest C bit to `shift_imm_c` instead.
 #[inline(always)]
 pub fn apply_shift(val: u32, shift_type: u8, shift_imm: u8) -> u32 {
-    match shift_type {
-        0 => val.wrapping_shl(shift_imm as u32),
-        1 => {
-            if shift_imm == 0 {
-                0
-            } else {
-                val.wrapping_shr(shift_imm as u32)
-            }
-        }
-        2 => {
-            if shift_imm == 0 {
-                if val & (1 << 31) != 0 { 0xFFFFFFFF } else { 0 }
-            } else {
-                ((val as i32) >> shift_imm) as u32
-            }
-        }
-        3 => {
-            if shift_imm == 0 {
-                val.rotate_right(1)
-            } else {
-                val.rotate_right(shift_imm as u32)
-            }
-        }
-        _ => val,
+    shift_imm_c(val, shift_type, shift_imm, false).0
+}
+
+/// Immediate zero has instruction-specific meaning: LSR/ASR #32 or RRX.
+#[inline]
+pub fn shift_imm_c(value: u32, kind: u8, amount: u8, carry: bool) -> (u32, bool) {
+    match (kind, amount) {
+        (0, 0) => (value, carry),
+        (1 | 2, 0) => shift_reg_c(value, kind, 32, carry),
+        (3, 0) => ((u32::from(carry) << 31) | (value >> 1), value & 1 != 0),
+        _ => shift_reg_c(value, kind, amount, carry),
     }
+}
+
+/// Register shift counts are architectural bytes, not x86's masked counts.
+#[inline]
+pub fn shift_reg_c(value: u32, kind: u8, amount: u8, carry: bool) -> (u32, bool) {
+    if amount == 0 {
+        return (value, carry);
+    }
+    match kind {
+        0 if amount < 32 => (value << amount, value & (1 << (32 - amount)) != 0),
+        0 if amount == 32 => (0, value & 1 != 0),
+        0 => (0, false),
+        1 if amount < 32 => (value >> amount, value & (1 << (amount - 1)) != 0),
+        1 if amount == 32 => (0, value >> 31 != 0),
+        1 => (0, false),
+        2 if amount < 32 => (
+            ((value as i32) >> amount) as u32,
+            value & (1 << (amount - 1)) != 0,
+        ),
+        2 => (((value as i32) >> 31) as u32, value >> 31 != 0),
+        3 => {
+            let result = value.rotate_right(u32::from(amount));
+            (result, result >> 31 != 0)
+        }
+        _ => unreachable!("decoded A32 shift kind"),
+    }
+}
+
+/// ARM32 multiply and logical instructions only write a subset of NZCV.
+#[inline]
+pub fn set_nz_flags(state: &mut CpuState, result: u64, width: Width) {
+    let result = width.truncate(result);
+    state.nzcv = (state.nzcv & (C_FLAG | V_FLAG))
+        | (((result >> (width.bits() - 1)) as u32) << 31)
+        | (u32::from(result == 0) << 30);
+}
+
+#[inline]
+pub fn set_nzc_flags(state: &mut CpuState, result: u32, carry: bool) {
+    set_nz_flags(state, u64::from(result), Width::W32);
+    state.nzcv = (state.nzcv & !C_FLAG) | (u32::from(carry) << 29);
+}
+
+/// ARM AddWithCarry, used directly by ADC and with complemented RHS by SBC.
+#[inline]
+pub fn add_with_carry(lhs: u32, rhs: u32, carry: bool) -> (u32, u32) {
+    let wide = u64::from(lhs) + u64::from(rhs) + u64::from(carry);
+    let result = wide as u32;
+    let signed = i64::from(lhs as i32) + i64::from(rhs as i32) + i64::from(carry);
+    let flags = (result & 0x8000_0000)
+        | (u32::from(result == 0) << 30)
+        | (u32::from(wide >> 32 != 0) << 29)
+        | (u32::from(signed != i64::from(result as i32)) << 28);
+    (result, flags)
 }
 
 /// ARM32 addressing mode 1: Data processing operand 2 (immediate)
@@ -87,7 +129,13 @@ pub fn decode_arm_imm(val: u32, rotate: u8) -> u32 {
 /// ARM32 addressing mode 2/3: Load/store address calculation
 #[inline(always)]
 pub fn calc_ldr_addr(rn_val: u64, imm: i32, p: bool, u: bool, w: bool) -> (u64, u64) {
-    let offset = imm.unsigned_abs() as u64;
+    calc_reg_addr(rn_val, imm.unsigned_abs(), p, u, w)
+}
+
+/// Register offsets are unsigned bit patterns and arithmetic wraps at 32 bits.
+#[inline(always)]
+pub fn calc_reg_addr(rn_val: u64, offset: u32, p: bool, u: bool, w: bool) -> (u64, u64) {
+    let rn_val = rn_val as u32;
     let base = if u {
         rn_val.wrapping_add(offset)
     } else {
@@ -96,10 +144,10 @@ pub fn calc_ldr_addr(rn_val: u64, imm: i32, p: bool, u: bool, w: bool) -> (u64, 
     if p {
         let addr = base;
         let new_base = if w { addr } else { rn_val };
-        (addr, new_base)
+        (u64::from(addr), u64::from(new_base))
     } else {
         let addr = rn_val;
         let new_base = base;
-        (addr, new_base)
+        (u64::from(addr), u64::from(new_base))
     }
 }

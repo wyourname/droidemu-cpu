@@ -809,6 +809,42 @@ pub enum A64Inst {
         int_width: crate::ir::Width,
         fp_is_64: bool,
     },
+    Fcvtns {
+        rd: u8,
+        rn: u8,
+        int_width: crate::ir::Width,
+        fp_is_64: bool,
+    },
+    Fcvtnu {
+        rd: u8,
+        rn: u8,
+        int_width: crate::ir::Width,
+        fp_is_64: bool,
+    },
+    Fcvtps {
+        rd: u8,
+        rn: u8,
+        int_width: crate::ir::Width,
+        fp_is_64: bool,
+    },
+    Fcvtpu {
+        rd: u8,
+        rn: u8,
+        int_width: crate::ir::Width,
+        fp_is_64: bool,
+    },
+    Fcvtms {
+        rd: u8,
+        rn: u8,
+        int_width: crate::ir::Width,
+        fp_is_64: bool,
+    },
+    Fcvtmu {
+        rd: u8,
+        rn: u8,
+        int_width: crate::ir::Width,
+        fp_is_64: bool,
+    },
     Fcvtzs {
         rd: u8,
         rn: u8,
@@ -1335,13 +1371,34 @@ pub enum A64Inst {
         size: u8,
     },
 
-    // Integer pairwise add
+    // Integer pairwise operations
     SimdAddp {
         rd: u8,
         rn: u8,
         rm: u8,
         q: u8,
         size: u8,
+    },
+    SimdAddpScalar {
+        rd: u8,
+        rn: u8,
+    },
+    SimdMinmaxp {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        q: u8,
+        size: u8,
+        unsigned: bool,
+        is_max: bool,
+    },
+    SimdAddlp {
+        rd: u8,
+        rn: u8,
+        q: u8,
+        size: u8,
+        unsigned: bool,
+        accumulate: bool,
     },
 
     // Saturating arithmetic
@@ -1727,6 +1784,7 @@ pub enum A64Inst {
         q: u8,
         size: u8,
         imm: u8,
+        scalar: bool,
     },
     SimdUqshl {
         rd: u8,
@@ -1734,6 +1792,7 @@ pub enum A64Inst {
         q: u8,
         size: u8,
         imm: u8,
+        scalar: bool,
     },
     SimdSqshlu {
         rd: u8,
@@ -1741,6 +1800,7 @@ pub enum A64Inst {
         q: u8,
         size: u8,
         imm: u8,
+        scalar: bool,
     },
     // SSHLL/USHLL — shift left long (widening)
     SimdSshll {
@@ -1763,6 +1823,13 @@ pub enum A64Inst {
         rn: u8,
         q: u8,
         size: u8,
+    },
+    SimdAddlv {
+        rd: u8,
+        rn: u8,
+        q: u8,
+        size: u8,
+        unsigned: bool,
     },
     SimdSmaxv {
         rd: u8,

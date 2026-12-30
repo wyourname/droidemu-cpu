@@ -1,4 +1,4 @@
-//! Native baseline-SSE2 lowering for AArch64 scalar FP conversions/compares/FMA
+//! Native baseline-SSE2 lowering for AArch64 scalar FP operations/comparisons
 //! and high-frequency NEON SIMD operations.
 //!
 //! Uses only baseline x86-64 / SSE2 instructions (guaranteed on every x86-64
@@ -122,51 +122,19 @@ impl A64Lowerer {
                 let off = Self::vreg_offset(*rd);
                 if *is_64 {
                     self.a.mov_ri64(Reg::Rax, val.to_bits());
-                    self.a.mov_mr(Reg::Rbx, off, Reg::Rax);
                 } else {
                     self.a.mov_ri32(Reg::Rax, (val as f32).to_bits());
-                    self.a.mov32_mr(Reg::Rbx, off, Reg::Rax);
                 }
+                self.a.mov_mr(Reg::Rbx, off, Reg::Rax);
+                self.a.mov64_mi32(Reg::Rbx, off + 8, 0);
                 true
             }
-            A64Inst::Fmadd {
-                rd,
-                rn,
-                rm,
-                ra,
-                is_64,
-            } => {
-                self.a
-                    .mov_scalar_xmm_rm(*is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(*rn));
-                self.a
-                    .mov_scalar_xmm_rm(*is_64, Xmm::Xmm1, Reg::Rbx, Self::vreg_offset(*rm));
-                self.a.scalar_fp_rr(*is_64, 0x59, Xmm::Xmm0, Xmm::Xmm1);
-                self.a
-                    .mov_scalar_xmm_rm(*is_64, Xmm::Xmm1, Reg::Rbx, Self::vreg_offset(*ra));
-                self.a.scalar_fp_rr(*is_64, 0x58, Xmm::Xmm0, Xmm::Xmm1);
-                self.a
-                    .mov_scalar_mr_xmm(*is_64, Reg::Rbx, Self::vreg_offset(*rd), Xmm::Xmm0);
-                true
-            }
-            A64Inst::Fmsub {
-                rd,
-                rn,
-                rm,
-                ra,
-                is_64,
-            } => {
-                self.a
-                    .mov_scalar_xmm_rm(*is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(*rn));
-                self.a
-                    .mov_scalar_xmm_rm(*is_64, Xmm::Xmm1, Reg::Rbx, Self::vreg_offset(*rm));
-                self.a.scalar_fp_rr(*is_64, 0x59, Xmm::Xmm0, Xmm::Xmm1);
-                self.a
-                    .mov_scalar_xmm_rm(*is_64, Xmm::Xmm1, Reg::Rbx, Self::vreg_offset(*ra));
-                self.a.scalar_fp_rr(*is_64, 0x5C, Xmm::Xmm0, Xmm::Xmm1);
-                self.a
-                    .mov_scalar_mr_xmm(*is_64, Reg::Rbx, Self::vreg_offset(*rd), Xmm::Xmm0);
-                true
-            }
+            // Separate SSE multiply/add instructions round twice. Use the
+            // interpreter's mul_add until this emitter has a fused operation.
+            A64Inst::Fmadd { .. }
+            | A64Inst::Fmsub { .. }
+            | A64Inst::Fnmadd { .. }
+            | A64Inst::Fnmsub { .. } => false,
             A64Inst::Fcmp { rn, rm, is_64 } => {
                 self.a
                     .mov_scalar_xmm_rm(*is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(*rn));
@@ -211,94 +179,49 @@ impl A64Lowerer {
                 self.a
                     .mov_scalar_xmm_rm(*is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(*rn));
                 self.a.bind(done);
-                self.a
-                    .mov_scalar_mr_xmm(*is_64, Reg::Rbx, Self::vreg_offset(*rd), Xmm::Xmm0);
+                self.store_scalar_fp(*rd, *is_64, Xmm::Xmm0);
                 true
             }
-            A64Inst::Fcvt {
-                rd,
-                rn,
-                src_is_64,
-                dst_is_64,
-            } => {
-                self.a
-                    .mov_scalar_xmm_rm(*src_is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(*rn));
-                if *src_is_64 != *dst_is_64 {
-                    self.a.cvt_scalar_fp_rr(*src_is_64, Xmm::Xmm0, Xmm::Xmm0);
-                }
-                self.a
-                    .mov_scalar_mr_xmm(*dst_is_64, Reg::Rbx, Self::vreg_offset(*rd), Xmm::Xmm0);
-                true
-            }
+            // Every 32-bit integer is exactly representable in binary64,
+            // independent of FPCR rounding, and cannot raise an FP exception.
             A64Inst::Scvtf {
                 rd,
                 rn,
-                int_width,
-                fp_is_64,
+                int_width: Width::W32,
+                fp_is_64: true,
             } => {
-                let int_is_64 = matches!(int_width, Width::W64);
-                if int_is_64 {
-                    self.load_gp(Reg::Rax, *rn);
-                } else {
-                    self.load_gp32(Reg::Rax, *rn);
-                }
-                self.a.cvtsi2fp_r(*fp_is_64, int_is_64, Xmm::Xmm0, Reg::Rax);
-                self.a
-                    .mov_scalar_mr_xmm(*fp_is_64, Reg::Rbx, Self::vreg_offset(*rd), Xmm::Xmm0);
+                self.load_gp32(Reg::Rax, *rn);
+                self.a.cvtsi2fp_r(true, false, Xmm::Xmm0, Reg::Rax);
+                self.store_scalar_fp(*rd, true, Xmm::Xmm0);
                 true
             }
             A64Inst::Ucvtf {
                 rd,
                 rn,
-                int_width,
-                fp_is_64,
+                int_width: Width::W32,
+                fp_is_64: true,
             } => {
-                match int_width {
-                    Width::W32 => {
-                        // Zero-extended u32 fits exactly in signed i64.
-                        self.load_gp32(Reg::Rax, *rn);
-                        self.a.cvtsi2fp_r(*fp_is_64, true, Xmm::Xmm0, Reg::Rax);
-                    }
-                    Width::W64 => {
-                        self.load_gp(Reg::Rax, *rn);
-                        let high = self.a.new_label();
-                        let done = self.a.new_label();
-                        self.a.test_rr(Reg::Rax, Reg::Rax);
-                        self.a.jcc(Cond::S, high);
-                        self.a.cvtsi2fp_r(*fp_is_64, true, Xmm::Xmm0, Reg::Rax);
-                        self.a.jmp(done);
-                        self.a.bind(high);
-                        self.a.mov_rr(Reg::Rcx, Reg::Rax);
-                        self.a.shr_ri(Reg::Rax, 1);
-                        self.a.and32_ri32(Reg::Rcx, 1);
-                        self.a.or_rr(Reg::Rax, Reg::Rcx);
-                        self.a.cvtsi2fp_r(*fp_is_64, true, Xmm::Xmm0, Reg::Rax);
-                        self.a.scalar_fp_rr(*fp_is_64, 0x58, Xmm::Xmm0, Xmm::Xmm0);
-                        self.a.bind(done);
-                    }
-                }
-                self.a
-                    .mov_scalar_mr_xmm(*fp_is_64, Reg::Rbx, Self::vreg_offset(*rd), Xmm::Xmm0);
+                self.load_gp32(Reg::Rax, *rn);
+                self.a.cvtsi2fp_r(true, true, Xmm::Xmm0, Reg::Rax);
+                self.store_scalar_fp(*rd, true, Xmm::Xmm0);
                 true
             }
-            A64Inst::Fcvtzs {
-                rd,
-                rn,
-                int_width,
-                fp_is_64,
-            } => {
-                self.emit_fcvtzs(*rd, *rn, *int_width, *fp_is_64);
-                true
-            }
-            A64Inst::Fcvtzu {
-                rd,
-                rn,
-                int_width,
-                fp_is_64,
-            } => {
-                self.emit_fcvtzu(*rd, *rn, *int_width, *fp_is_64);
-                true
-            }
+            // Conversion/rounding helpers own FPCR controls and cumulative
+            // FPSR flags. A host SSE result alone is not an equivalent commit.
+            A64Inst::Fcvt { .. }
+            | A64Inst::Scvtf { .. }
+            | A64Inst::Ucvtf { .. }
+            | A64Inst::Fcvtas { .. }
+            | A64Inst::Fcvtau { .. }
+            | A64Inst::Fcvtzs { .. }
+            | A64Inst::Fcvtzu { .. }
+            | A64Inst::Frintn { .. }
+            | A64Inst::Frintp { .. }
+            | A64Inst::Frintm { .. }
+            | A64Inst::Frintz { .. }
+            | A64Inst::Frinta { .. }
+            | A64Inst::Frintx { .. }
+            | A64Inst::Frinti { .. } => false,
 
             // ===== NEON Immediate Moves & Bitwise =====
             A64Inst::SimdMovi {
@@ -884,132 +807,6 @@ impl A64Lowerer {
             self.a.or32_ri32(Reg::Rax, 1);
             self.a.mov32_mr(Reg::Rbx, offsets::STATE_FPSR, Reg::Rax);
             self.a.bind(ordered);
-        }
-    }
-
-    fn emit_fcvtzs(&mut self, rd: u8, rn: u8, int_width: Width, fp_is_64: bool) {
-        let int_is_64 = matches!(int_width, Width::W64);
-        self.a
-            .mov_scalar_xmm_rm(fp_is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(rn));
-        self.a.cvttfp2si_r(fp_is_64, int_is_64, Reg::Rax, Xmm::Xmm0);
-
-        let done = self.a.new_label();
-        let ret_zero = self.a.new_label();
-        if int_is_64 {
-            self.a.mov_ri64(Reg::Rcx, i64::MIN as u64);
-            self.a.cmp_rr(Reg::Rax, Reg::Rcx);
-        } else {
-            self.a.cmp32_ri32(Reg::Rax, i32::MIN);
-        }
-        self.a.jcc(Cond::Ne, done);
-
-        // Cold path: NaN -> 0, negative overflow/exact MIN -> INT_MIN, positive overflow -> INT_MAX.
-        self.a.ucomi_scalar_rr(fp_is_64, Xmm::Xmm0, Xmm::Xmm0);
-        self.a.jcc(Cond::P, ret_zero);
-        if fp_is_64 {
-            self.a.movq_r64_xmm(Reg::Rcx, Xmm::Xmm0);
-            self.a.test_rr(Reg::Rcx, Reg::Rcx);
-        } else {
-            self.a.movd_r32_xmm(Reg::Rcx, Xmm::Xmm0);
-            self.a.test32_rr(Reg::Rcx, Reg::Rcx);
-        }
-        self.a.jcc(Cond::S, done);
-        if int_is_64 {
-            self.a.mov_ri64(Reg::Rax, i64::MAX as u64);
-        } else {
-            self.a.mov_ri32(Reg::Rax, i32::MAX as u32);
-        }
-        self.a.jmp(done);
-
-        self.a.bind(ret_zero);
-        self.a.xor32_rr(Reg::Rax, Reg::Rax);
-
-        self.a.bind(done);
-        if int_is_64 {
-            self.store_gp(rd, Reg::Rax);
-        } else {
-            self.store_gp32(rd, Reg::Rax);
-        }
-    }
-
-    fn emit_fcvtzu(&mut self, rd: u8, rn: u8, int_width: Width, fp_is_64: bool) {
-        self.a
-            .mov_scalar_xmm_rm(fp_is_64, Xmm::Xmm0, Reg::Rbx, Self::vreg_offset(rn));
-        let done = self.a.new_label();
-        let ret_zero = self.a.new_label();
-
-        match int_width {
-            Width::W32 => {
-                // u32 fits cleanly in signed i64.
-                self.a.cvttfp2si_r(fp_is_64, true, Reg::Rax, Xmm::Xmm0);
-                self.a.mov_rr(Reg::Rcx, Reg::Rax);
-                self.a.shr_ri(Reg::Rcx, 32);
-                self.a.test_rr(Reg::Rcx, Reg::Rcx);
-                self.a.jcc(Cond::E, done);
-
-                self.a.ucomi_scalar_rr(fp_is_64, Xmm::Xmm0, Xmm::Xmm0);
-                self.a.jcc(Cond::P, ret_zero);
-                if fp_is_64 {
-                    self.a.movq_r64_xmm(Reg::Rcx, Xmm::Xmm0);
-                    self.a.test_rr(Reg::Rcx, Reg::Rcx);
-                } else {
-                    self.a.movd_r32_xmm(Reg::Rcx, Xmm::Xmm0);
-                    self.a.test32_rr(Reg::Rcx, Reg::Rcx);
-                }
-                self.a.jcc(Cond::S, ret_zero);
-                self.a.mov_ri32(Reg::Rax, u32::MAX);
-                self.a.jmp(done);
-
-                self.a.bind(ret_zero);
-                self.a.xor32_rr(Reg::Rax, Reg::Rax);
-                self.a.bind(done);
-                self.store_gp32(rd, Reg::Rax);
-            }
-            Width::W64 => {
-                self.a.cvttfp2si_r(fp_is_64, true, Reg::Rax, Xmm::Xmm0);
-                self.a.test_rr(Reg::Rax, Reg::Rax);
-                self.a.jcc(Cond::Ns, done);
-
-                // Cold path: NaN, negative, or >= 2^63.
-                let ret_max = self.a.new_label();
-                self.a.ucomi_scalar_rr(fp_is_64, Xmm::Xmm0, Xmm::Xmm0);
-                self.a.jcc(Cond::P, ret_zero);
-                if fp_is_64 {
-                    self.a.movq_r64_xmm(Reg::Rcx, Xmm::Xmm0);
-                    self.a.test_rr(Reg::Rcx, Reg::Rcx);
-                } else {
-                    self.a.movd_r32_xmm(Reg::Rcx, Xmm::Xmm0);
-                    self.a.test32_rr(Reg::Rcx, Reg::Rcx);
-                }
-                self.a.jcc(Cond::S, ret_zero);
-
-                // Value >= 2^63: subtract 2^63, convert, restore bit 63 (or saturate to u64::MAX).
-                if fp_is_64 {
-                    self.a
-                        .mov_ri64(Reg::Rcx, (9223372036854775808.0f64).to_bits());
-                    self.a.movq_xmm_r64(Xmm::Xmm1, Reg::Rcx);
-                } else {
-                    self.a
-                        .mov_ri32(Reg::Rcx, (9223372036854775808.0f32).to_bits());
-                    self.a.movd_xmm_r32(Xmm::Xmm1, Reg::Rcx);
-                }
-                self.a.scalar_fp_rr(fp_is_64, 0x5C, Xmm::Xmm0, Xmm::Xmm1);
-                self.a.cvttfp2si_r(fp_is_64, true, Reg::Rax, Xmm::Xmm0);
-                self.a.test_rr(Reg::Rax, Reg::Rax);
-                self.a.jcc(Cond::S, ret_max);
-                self.a.mov_ri64(Reg::Rcx, 1u64 << 63);
-                self.a.or_rr(Reg::Rax, Reg::Rcx);
-                self.a.jmp(done);
-
-                self.a.bind(ret_max);
-                self.a.mov_ri64(Reg::Rax, u64::MAX);
-                self.a.jmp(done);
-
-                self.a.bind(ret_zero);
-                self.a.xor32_rr(Reg::Rax, Reg::Rax);
-                self.a.bind(done);
-                self.store_gp(rd, Reg::Rax);
-            }
         }
     }
 

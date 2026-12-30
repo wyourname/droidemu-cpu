@@ -1,5 +1,6 @@
 use super::helpers::{
-    REG_PC, apply_shift, calc_ldr_addr, read_a32_literal_base, read_a32_reg, write_a32_reg,
+    REG_PC, calc_ldr_addr, calc_reg_addr, read_a32_literal_base, read_a32_reg, shift_imm_c,
+    write_a32_reg,
 };
 use crate::callback::MemoryCallbacks;
 use crate::decoder::A32Inst;
@@ -103,12 +104,14 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = apply_shift(
+            let rm_val = shift_imm_c(
                 read_a32_reg(state, *rm, current_pc) as u32,
                 *shift_type,
                 *shift_imm,
-            ) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+                state.c_flag(),
+            )
+            .0;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = mem.read_u32(addr)?;
             write_a32_reg(state, *rt, val as u64);
             if !*p || *w {
@@ -130,12 +133,14 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = apply_shift(
+            let rm_val = shift_imm_c(
                 read_a32_reg(state, *rm, current_pc) as u32,
                 *shift_type,
                 *shift_imm,
-            ) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+                state.c_flag(),
+            )
+            .0;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = read_a32_reg(state, *rt, current_pc) as u32;
             mem.write_u32(addr, val)?;
             if !*p || *w {
@@ -154,12 +159,14 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = apply_shift(
+            let rm_val = shift_imm_c(
                 read_a32_reg(state, *rm, current_pc) as u32,
                 *shift_type,
                 *shift_imm,
-            ) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+                state.c_flag(),
+            )
+            .0;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = mem.read_u8(addr)?;
             write_a32_reg(state, *rt, val as u64);
             if !*p || *w {
@@ -178,12 +185,14 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = apply_shift(
+            let rm_val = shift_imm_c(
                 read_a32_reg(state, *rm, current_pc) as u32,
                 *shift_type,
                 *shift_imm,
-            ) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+                state.c_flag(),
+            )
+            .0;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = read_a32_reg(state, *rt, current_pc) as u8;
             mem.write_u8(addr, val)?;
             if !*p || *w {
@@ -270,8 +279,8 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = read_a32_reg(state, *rm, current_pc) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+            let rm_val = read_a32_reg(state, *rm, current_pc) as u32;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = mem.read_u16(addr)?;
             write_a32_reg(state, *rt, val as u64);
             if !*p || *w {
@@ -288,8 +297,8 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = read_a32_reg(state, *rm, current_pc) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+            let rm_val = read_a32_reg(state, *rm, current_pc) as u32;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = read_a32_reg(state, *rt, current_pc) as u16;
             mem.write_u16(addr, val)?;
             if !*p || *w {
@@ -306,8 +315,8 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = read_a32_reg(state, *rm, current_pc) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+            let rm_val = read_a32_reg(state, *rm, current_pc) as u32;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = mem.read_u8(addr)? as i8 as i32 as u32 as u64;
             write_a32_reg(state, *rt, val);
             if !*p || *w {
@@ -324,8 +333,8 @@ pub fn execute(
             w,
         } => {
             let rn_val = read_a32_reg(state, *rn, current_pc);
-            let rm_val = read_a32_reg(state, *rm, current_pc) as i32;
-            let (addr, new_base) = calc_ldr_addr(rn_val, rm_val, *p, *u, *w);
+            let rm_val = read_a32_reg(state, *rm, current_pc) as u32;
+            let (addr, new_base) = calc_reg_addr(rn_val, rm_val, *p, *u, *w);
             let val = mem.read_u16(addr)? as i16 as i32 as u32 as u64;
             write_a32_reg(state, *rt, val);
             if !*p || *w {

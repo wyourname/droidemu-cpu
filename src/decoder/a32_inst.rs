@@ -25,6 +25,7 @@ pub enum NeonPostIndex {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NeonStructureMode {
     Multiple { load: bool },
+    SingleLane { load: bool, lane: u8 },
     Duplicate,
 }
 
@@ -72,11 +73,78 @@ pub enum NeonSha1TwoOp {
     ScheduleUpdate1,
 }
 
+/// Integer operations on two halfwords or four bytes of a core register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParallelOp {
+    Add16,
+    Asx,
+    Sax,
+    Sub16,
+    Add8,
+    Sub8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParallelMode {
+    SetGe,
+    Saturating,
+    Halving,
+}
+
+/// Core data processing operations, including Thumb's ORN extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataProcessingOp {
+    And,
+    Eor,
+    Sub,
+    Rsb,
+    Add,
+    Adc,
+    Sbc,
+    Rsc,
+    Tst,
+    Teq,
+    Cmp,
+    Cmn,
+    Orr,
+    Mov,
+    Bic,
+    Mvn,
+    Orn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShiftAmount {
+    Immediate(u8),
+    /// Register containing a shift count; only its low byte is used.
+    Register(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataOperand {
+    /// Expanded immediate and the expansion's Carry output, if it changes C.
+    Immediate { value: u32, carry: Option<bool> },
+    ShiftedRegister {
+        rm: u8,
+        shift_type: u8,
+        amount: ShiftAmount,
+    },
+}
+
 /// Decoded ARM32 (A32) instruction variants.
 ///
 /// Supports ARM and Thumb instruction sets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum A32Inst {
+    /// Register-controlled shifts and operations whose operand has explicit
+    /// Carry metadata. Existing immediate-shift variants retain their fields.
+    DataProcessing {
+        op: DataProcessingOp,
+        rd: u8,
+        rn: u8,
+        operand: DataOperand,
+        s: bool,
+    },
     // Data processing (register)
     AndReg {
         rd: u8,
@@ -710,6 +778,14 @@ pub enum A32Inst {
     },
 
     // Media: Parallel add/sub
+    Parallel {
+        op: ParallelOp,
+        mode: ParallelMode,
+        unsigned: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
     Sadd8 {
         rd: u8,
         rn: u8,
@@ -800,6 +876,20 @@ pub enum A32Inst {
         rn: u8,
         imm5: u8,
     },
+    Usat16 {
+        rd: u8,
+        rn: u8,
+        imm5: u8,
+    },
+    /// SSAT/USAT with a pre-shift. Signed widths encode bits-1, unsigned widths bits.
+    SaturateShifted {
+        rd: u8,
+        rn: u8,
+        imm5: u8,
+        unsigned: bool,
+        asr: bool,
+        shift: u8,
+    },
     Rev {
         rd: u8,
         rn: u8,
@@ -823,7 +913,90 @@ pub enum A32Inst {
     },
 
     // Media: Signed/unsigned multiply
+    SmlaHalf {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        n_high: bool,
+        m_high: bool,
+    },
+    SmulHalf {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        n_high: bool,
+        m_high: bool,
+    },
+    Smlaw {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        m_high: bool,
+    },
+    Smulw {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        m_high: bool,
+    },
+    SmlalHalf {
+        rd_lo: u8,
+        rd_hi: u8,
+        rn: u8,
+        rm: u8,
+        n_high: bool,
+        m_high: bool,
+    },
+    Smlad {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        exchange: bool,
+    },
+    Smlsd {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        exchange: bool,
+    },
+    Smlald {
+        rd_lo: u8,
+        rd_hi: u8,
+        rn: u8,
+        rm: u8,
+        exchange: bool,
+    },
+    Smlsld {
+        rd_lo: u8,
+        rd_hi: u8,
+        rn: u8,
+        rm: u8,
+        exchange: bool,
+    },
+    Smmla {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        round: bool,
+    },
+    Smmls {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        round: bool,
+    },
     Smmul {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    Smmulr {
         rd: u8,
         rn: u8,
         rm: u8,
@@ -833,7 +1006,17 @@ pub enum A32Inst {
         rn: u8,
         rm: u8,
     },
+    Smuadx {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
     Smusd {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    Smusdx {
         rd: u8,
         rn: u8,
         rm: u8,
@@ -1111,7 +1294,7 @@ pub enum A32Inst {
         dm: u8,
         op: NeonSha1TwoOp,
     },
-    /// VLD1-VLD4/VST1-VST4 multiple structures or VLD all-lanes duplicate.
+    /// VLD1-VLD4/VST1-VST4 multiple structures, single lane, or VLD all-lanes duplicate.
     NeonLoadStoreStructures {
         mode: NeonStructureMode,
         vd: u8,

@@ -5,6 +5,7 @@ pub mod callback;
 pub mod decoder;
 pub mod engine;
 pub mod error;
+mod fp;
 pub mod interp;
 pub mod ir;
 pub mod jit;

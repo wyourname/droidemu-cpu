@@ -150,7 +150,7 @@ fn emit_scalar(
         Instruction::Transfer(transfer) => {
             let bytes = transfer.size.bytes();
             let register_addressing = transfer.register_addressing();
-            a.mov_rm(Reg::Rbp, Reg::Rbx, slot(transfer.rn));
+            a.mov32_rm(Reg::Rbp, Reg::Rbx, slot(transfer.rn));
             if let Some(addressing) = register_addressing {
                 let (rm, shift_type, shift_imm, add, post) = match addressing {
                     crate::ir::transfer::RegisterAddressing::Offset {
@@ -186,13 +186,13 @@ fn emit_scalar(
                 a.mov_rr(Reg::Rdi, Reg::Rbp);
                 if !post {
                     if add {
-                        a.add_rr(Reg::Rdi, Reg::Rcx);
+                        a.add32_rr(Reg::Rdi, Reg::Rcx);
                     } else {
-                        a.sub_rr(Reg::Rdi, Reg::Rcx);
+                        a.sub32_rr(Reg::Rdi, Reg::Rcx);
                     }
                 }
             } else {
-                a.lea_disp(Reg::Rdi, Reg::Rbp, i32::from(transfer.access_offset()));
+                a.lea32_disp(Reg::Rdi, Reg::Rbp, i32::from(transfer.access_offset()));
             }
             match transfer.op {
                 TransferOp::Store => {
@@ -241,14 +241,14 @@ fn emit_scalar(
                         _ => unreachable!("ARM32 register offset shift type"),
                     }
                     if add {
-                        a.add_rr(Reg::Rbp, Reg::Rcx);
+                        a.add32_rr(Reg::Rbp, Reg::Rcx);
                     } else {
-                        a.sub_rr(Reg::Rbp, Reg::Rcx);
+                        a.sub32_rr(Reg::Rbp, Reg::Rcx);
                     }
                     a.mov_mr(Reg::Rbx, slot(transfer.rn), Reg::Rbp);
                 }
             } else if let Some(delta) = transfer.writeback() {
-                a.add_ri32(Reg::Rbp, i32::from(delta));
+                a.add32_ri32(Reg::Rbp, i32::from(delta));
                 a.mov_mr(Reg::Rbx, slot(transfer.rn), Reg::Rbp);
             }
             if matches!(transfer.op, TransferOp::Load | TransferOp::LoadSigned(_)) {

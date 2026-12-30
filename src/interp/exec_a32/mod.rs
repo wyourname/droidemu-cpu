@@ -1,5 +1,6 @@
 mod alu;
 mod branch;
+mod data;
 pub(crate) mod helpers;
 mod load_store;
 mod neon;

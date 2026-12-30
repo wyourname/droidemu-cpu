@@ -1,6 +1,7 @@
 use crate::callback::MemoryCallbacks;
 use crate::decoder::{A64Inst, A64NarrowMode, A64NarrowOp};
 use crate::error::Result;
+use crate::fp::{self, Format, RoundingMode};
 use crate::interp::ExecResult;
 use crate::interp::crypto::{
     Sha1HashFunction, aes_mix_columns, aes_round, bytes_from_u64x2, bytes_to_u64x2,
@@ -24,9 +25,9 @@ pub fn execute(
         A64Inst::FmovImm { rd, imm8, is_64 } => {
             let val = fp_imm_to_f64(*imm8);
             if *is_64 {
-                state.write_dreg(*rd, val);
+                state.write_dreg_a64(*rd, val);
             } else {
-                state.write_sreg(*rd, val as f32);
+                state.write_sreg_a64(*rd, val as f32);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -34,9 +35,9 @@ pub fn execute(
         // ===== Floating-point move register =====
         A64Inst::FmovReg { rd, rn, is_64 } => {
             if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn));
+                state.write_dreg_a64(*rd, state.read_dreg(*rn));
             } else {
-                state.write_sreg(*rd, state.read_sreg(*rn));
+                state.write_sreg_a64(*rd, state.read_sreg(*rn));
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -64,70 +65,70 @@ pub fn execute(
         A64Inst::Fadd { rd, rn, rm, is_64 } => {
             if *is_64 {
                 let result = state.read_dreg(*rn) + state.read_dreg(*rm);
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let result = state.read_sreg(*rn) + state.read_sreg(*rm);
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fsub { rd, rn, rm, is_64 } => {
             if *is_64 {
                 let result = state.read_dreg(*rn) - state.read_dreg(*rm);
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let result = state.read_sreg(*rn) - state.read_sreg(*rm);
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fmul { rd, rn, rm, is_64 } => {
             if *is_64 {
                 let result = state.read_dreg(*rn) * state.read_dreg(*rm);
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let result = state.read_sreg(*rn) * state.read_sreg(*rm);
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fdiv { rd, rn, rm, is_64 } => {
             if *is_64 {
                 let result = state.read_dreg(*rn) / state.read_dreg(*rm);
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let result = state.read_sreg(*rn) / state.read_sreg(*rm);
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fnmul { rd, rn, rm, is_64 } => {
             if *is_64 {
                 let result = -(state.read_dreg(*rn) * state.read_dreg(*rm));
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let result = -(state.read_sreg(*rn) * state.read_sreg(*rm));
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fmax { rd, rn, rm, is_64 } => {
             if *is_64 {
                 let result = state.read_dreg(*rn).max(state.read_dreg(*rm));
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let result = state.read_sreg(*rn).max(state.read_sreg(*rm));
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fmin { rd, rn, rm, is_64 } => {
             if *is_64 {
                 let result = state.read_dreg(*rn).min(state.read_dreg(*rm));
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let result = state.read_sreg(*rn).min(state.read_sreg(*rm));
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -135,25 +136,25 @@ pub fn execute(
         // ===== Unary =====
         A64Inst::Fabs { rd, rn, is_64 } => {
             if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).abs());
+                state.write_dreg_a64(*rd, state.read_dreg(*rn).abs());
             } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).abs());
+                state.write_sreg_a64(*rd, state.read_sreg(*rn).abs());
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fneg { rd, rn, is_64 } => {
             if *is_64 {
-                state.write_dreg(*rd, -state.read_dreg(*rn));
+                state.write_dreg_a64(*rd, -state.read_dreg(*rn));
             } else {
-                state.write_sreg(*rd, -state.read_sreg(*rn));
+                state.write_sreg_a64(*rd, -state.read_sreg(*rn));
             }
             Ok(Some(ExecResult::Continue))
         }
         A64Inst::Fsqrt { rd, rn, is_64 } => {
             if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).sqrt());
+                state.write_dreg_a64(*rd, state.read_dreg(*rn).sqrt());
             } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).sqrt());
+                state.write_sreg_a64(*rd, state.read_sreg(*rn).sqrt());
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -167,11 +168,15 @@ pub fn execute(
             is_64,
         } => {
             if *is_64 {
-                let result = state.read_dreg(*ra) + (state.read_dreg(*rn) * state.read_dreg(*rm));
-                state.write_dreg(*rd, result);
+                let result = state
+                    .read_dreg(*rn)
+                    .mul_add(state.read_dreg(*rm), state.read_dreg(*ra));
+                state.write_dreg_a64(*rd, result);
             } else {
-                let result = state.read_sreg(*ra) + (state.read_sreg(*rn) * state.read_sreg(*rm));
-                state.write_sreg(*rd, result);
+                let result = state
+                    .read_sreg(*rn)
+                    .mul_add(state.read_sreg(*rm), state.read_sreg(*ra));
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -183,11 +188,13 @@ pub fn execute(
             is_64,
         } => {
             if *is_64 {
-                let result = (state.read_dreg(*rn) * state.read_dreg(*rm)) - state.read_dreg(*ra);
-                state.write_dreg(*rd, result);
+                let result =
+                    (-state.read_dreg(*rn)).mul_add(state.read_dreg(*rm), state.read_dreg(*ra));
+                state.write_dreg_a64(*rd, result);
             } else {
-                let result = (state.read_sreg(*rn) * state.read_sreg(*rm)) - state.read_sreg(*ra);
-                state.write_sreg(*rd, result);
+                let result =
+                    (-state.read_sreg(*rn)).mul_add(state.read_sreg(*rm), state.read_sreg(*ra));
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -245,15 +252,15 @@ pub fn execute(
             let cond_enum = crate::state::Condition::from_bits(*cond);
             if state.eval_cond(cond_enum) {
                 if *is_64 {
-                    state.write_dreg(*rd, state.read_dreg(*rn));
+                    state.write_dreg_a64(*rd, state.read_dreg(*rn));
                 } else {
-                    state.write_sreg(*rd, state.read_sreg(*rn));
+                    state.write_sreg_a64(*rd, state.read_sreg(*rn));
                 }
             } else {
                 if *is_64 {
-                    state.write_dreg(*rd, state.read_dreg(*rm));
+                    state.write_dreg_a64(*rd, state.read_dreg(*rm));
                 } else {
-                    state.write_sreg(*rd, state.read_sreg(*rm));
+                    state.write_sreg_a64(*rd, state.read_sreg(*rm));
                 }
             }
             Ok(Some(ExecResult::Continue))
@@ -266,83 +273,45 @@ pub fn execute(
             src_is_64,
             dst_is_64,
         } => {
-            if *src_is_64 {
-                let value = state.read_dreg(*rn);
-                if *dst_is_64 {
-                    state.write_dreg(*rd, value);
-                } else {
-                    state.write_sreg(*rd, value as f32);
-                }
-            } else {
-                let value = state.read_sreg(*rn);
-                if *dst_is_64 {
-                    state.write_dreg(*rd, value as f64);
-                } else {
-                    state.write_sreg(*rd, value);
-                }
-            }
+            let result = fp::convert(
+                state.read_vreg(*rn),
+                Format::from_is_64(*src_is_64),
+                Format::from_is_64(*dst_is_64),
+                state.fpcr,
+            );
+            state.write_vreg128(*rd, result.bits, 0);
+            state.fpsr |= result.flags;
             Ok(Some(ExecResult::Continue))
         }
 
         // ===== Floating-point round to integer =====
-        A64Inst::Frintn { rd, rn, is_64 } => {
-            if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).round_ties_even());
-            } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).round_ties_even());
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Frintp { rd, rn, is_64 } => {
-            if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).ceil());
-            } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).ceil());
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Frintm { rd, rn, is_64 } => {
-            if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).floor());
-            } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).floor());
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Frintz { rd, rn, is_64 } => {
-            if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).trunc());
-            } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).trunc());
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Frinta { rd, rn, is_64 } => {
-            if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).round());
-            } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).round());
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Frintx { rd, rn, is_64 } => {
-            // Frintx: round using current rounding mode, signal inexact
-            // For now, same as Frintn (ties to even)
-            if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).round_ties_even());
-            } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).round_ties_even());
-            }
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Frinti { rd, rn, is_64 } => {
-            // Frinti: round using current rounding mode
-            // For now, same as Frintn (ties to even)
-            if *is_64 {
-                state.write_dreg(*rd, state.read_dreg(*rn).round_ties_even());
-            } else {
-                state.write_sreg(*rd, state.read_sreg(*rn).round_ties_even());
-            }
+        A64Inst::Frintn { rd, rn, is_64 }
+        | A64Inst::Frintp { rd, rn, is_64 }
+        | A64Inst::Frintm { rd, rn, is_64 }
+        | A64Inst::Frintz { rd, rn, is_64 }
+        | A64Inst::Frinta { rd, rn, is_64 }
+        | A64Inst::Frintx { rd, rn, is_64 }
+        | A64Inst::Frinti { rd, rn, is_64 } => {
+            let mode = match inst {
+                A64Inst::Frintn { .. } => RoundingMode::NearestEven,
+                A64Inst::Frintp { .. } => RoundingMode::PositiveInfinity,
+                A64Inst::Frintm { .. } => RoundingMode::NegativeInfinity,
+                A64Inst::Frintz { .. } => RoundingMode::Zero,
+                A64Inst::Frinta { .. } => RoundingMode::NearestAway,
+                A64Inst::Frintx { .. } | A64Inst::Frinti { .. } => {
+                    RoundingMode::from_fpcr(state.fpcr)
+                }
+                _ => unreachable!("FRINT dispatch selected a different instruction"),
+            };
+            let result = fp::round_integral(
+                state.read_vreg(*rn),
+                Format::from_is_64(*is_64),
+                mode,
+                matches!(inst, A64Inst::Frintx { .. }),
+                state.fpcr,
+            );
+            state.write_vreg128(*rd, result.bits, 0);
+            state.fpsr |= result.flags;
             Ok(Some(ExecResult::Continue))
         }
 
@@ -352,70 +321,110 @@ pub fn execute(
             rn,
             int_width,
             fp_is_64,
-        } => {
-            let raw = read_gp(state, *rn);
-            let int_value = match int_width {
-                Width::W32 => raw as u32 as i32 as i64,
-                Width::W64 => raw as i64,
-            };
-            if *fp_is_64 {
-                state.write_dreg(*rd, int_value as f64);
-            } else {
-                state.write_sreg(*rd, int_value as f32);
-            }
-            Ok(Some(ExecResult::Continue))
         }
-        A64Inst::Ucvtf {
+        | A64Inst::Ucvtf {
             rd,
             rn,
             int_width,
             fp_is_64,
         } => {
-            let int_value = match int_width {
-                Width::W32 => read_gp(state, *rn) as u32 as u64,
-                Width::W64 => read_gp(state, *rn),
-            };
-            if *fp_is_64 {
-                state.write_dreg(*rd, int_value as f64);
-            } else {
-                state.write_sreg(*rd, int_value as f32);
-            }
+            let result = fp::int_to_float(
+                read_gp(state, *rn),
+                *int_width,
+                matches!(inst, A64Inst::Ucvtf { .. }),
+                Format::from_is_64(*fp_is_64),
+                state.fpcr,
+            );
+            state.write_vreg128(*rd, result.bits, 0);
+            state.fpsr |= result.flags;
             Ok(Some(ExecResult::Continue))
         }
-        A64Inst::Fcvtzs {
+        A64Inst::Fcvtns {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtnu {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtas {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtau {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtps {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtpu {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtms {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtmu {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtzs {
+            rd,
+            rn,
+            int_width,
+            fp_is_64,
+        }
+        | A64Inst::Fcvtzu {
             rd,
             rn,
             int_width,
             fp_is_64,
         } => {
-            let value = if *fp_is_64 {
-                state.read_dreg(*rn)
-            } else {
-                state.read_sreg(*rn) as f64
+            let mode = match inst {
+                A64Inst::Fcvtns { .. } | A64Inst::Fcvtnu { .. } => RoundingMode::NearestEven,
+                A64Inst::Fcvtas { .. } | A64Inst::Fcvtau { .. } => RoundingMode::NearestAway,
+                A64Inst::Fcvtps { .. } | A64Inst::Fcvtpu { .. } => RoundingMode::PositiveInfinity,
+                A64Inst::Fcvtms { .. } | A64Inst::Fcvtmu { .. } => RoundingMode::NegativeInfinity,
+                A64Inst::Fcvtzs { .. } | A64Inst::Fcvtzu { .. } => RoundingMode::Zero,
+                _ => unreachable!("FP-to-integer dispatch selected a different instruction"),
             };
-            let result = match int_width {
-                Width::W32 => (value.trunc() as i32) as u32 as u64,
-                Width::W64 => value.trunc() as i64 as u64,
-            };
-            write_gp(state, *rd, result);
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Fcvtzu {
-            rd,
-            rn,
-            int_width,
-            fp_is_64,
-        } => {
-            let value = if *fp_is_64 {
-                state.read_dreg(*rn)
-            } else {
-                state.read_sreg(*rn) as f64
-            };
-            let result = match int_width {
-                Width::W32 => (value.trunc() as u32) as u64,
-                Width::W64 => value.trunc() as u64,
-            };
-            write_gp(state, *rd, result);
+            let unsigned = matches!(
+                inst,
+                A64Inst::Fcvtnu { .. }
+                    | A64Inst::Fcvtau { .. }
+                    | A64Inst::Fcvtpu { .. }
+                    | A64Inst::Fcvtmu { .. }
+                    | A64Inst::Fcvtzu { .. }
+            );
+            let result = fp::float_to_int(
+                state.read_vreg(*rn),
+                Format::from_is_64(*fp_is_64),
+                *int_width,
+                unsigned,
+                mode,
+                state.fpcr,
+            );
+            write_gp(state, *rd, result.bits);
+            state.fpsr |= result.flags;
             Ok(Some(ExecResult::Continue))
         }
 
@@ -959,7 +968,7 @@ pub fn execute(
         }
         // Element-wise NEG
         A64Inst::SimdNeg { rd, rn, q, size } => {
-            simd_unop(state, *rd, *rn, *q, *size, |a| a.wrapping_neg());
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| a.wrapping_neg());
             Ok(Some(ExecResult::Continue))
         }
         // SMAX
@@ -1133,7 +1142,7 @@ pub fn execute(
             size,
             op,
         } => {
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| {
                 let matched = match *op {
                     0 => to_signed(a, *size) > 0,
                     1 => to_signed(a, *size) >= 0,
@@ -1153,23 +1162,15 @@ pub fn execute(
             is_64,
             unsigned,
         } => {
-            let raw = state.read_vreg(*rn);
-            if *is_64 {
-                let f = if *unsigned {
-                    raw as f64
-                } else {
-                    raw as i64 as f64
-                };
-                state.write_vreg128(*rd, f.to_bits(), 0);
-            } else {
-                let raw32 = raw as u32;
-                let f = if *unsigned {
-                    raw32 as f32
-                } else {
-                    raw32 as i32 as f32
-                };
-                state.write_vreg128(*rd, f.to_bits() as u64, 0);
-            }
+            let result = fp::int_to_float(
+                state.read_vreg(*rn),
+                if *is_64 { Width::W64 } else { Width::W32 },
+                *unsigned,
+                Format::from_is_64(*is_64),
+                state.fpcr,
+            );
+            state.write_vreg128(*rd, result.bits, 0);
+            state.fpsr |= result.flags;
             Ok(Some(ExecResult::Continue))
         }
         // Advanced SIMD scalar FABD (Sd/Dd <- |Sn/Dn - Sm/Dm|)
@@ -1360,7 +1361,9 @@ pub fn execute(
             size,
             imm,
         } => {
-            simd_unop(state, *rd, *rn, *q, *size, |a| a.wrapping_shl(*imm as u32));
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| {
+                a.wrapping_shl(*imm as u32)
+            });
             Ok(Some(ExecResult::Continue))
         }
         // SLI: shift left and insert — shifted bits from Rn into Rd, other bits preserved
@@ -1409,7 +1412,7 @@ pub fn execute(
         } => {
             let shift = *imm as u32;
             let round = if *rounding { 1u128 << (shift - 1) } else { 0 };
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| {
                 ((a as u128 + round) >> shift) as u64
             });
             Ok(Some(ExecResult::Continue))
@@ -1425,7 +1428,7 @@ pub fn execute(
         } => {
             let shift = *imm as u32;
             let round = if *rounding { 1i128 << (shift - 1) } else { 0 };
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| {
                 let signed = to_signed(a, *size) as i128;
                 from_signed(((signed + round) >> shift) as i64, *size)
             });
@@ -1512,9 +1515,10 @@ pub fn execute(
             q,
             size,
             imm,
+            scalar,
         } => {
             let shift = *imm as u32;
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, *scalar, |a| {
                 let signed = to_signed(a, *size);
                 let result = signed.wrapping_shl(shift);
                 let max = (1i64 << (elem_bytes(*size) * 8 - 1)) - 1;
@@ -1530,9 +1534,10 @@ pub fn execute(
             q,
             size,
             imm,
+            scalar,
         } => {
             let shift = *imm as u32;
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, *scalar, |a| {
                 let result = a.wrapping_shl(shift);
                 let max = element_mask(*size);
                 result.min(max)
@@ -1546,9 +1551,10 @@ pub fn execute(
             q,
             size,
             imm,
+            scalar,
         } => {
             let shift = *imm as u32;
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, *scalar, |a| {
                 let signed = to_signed(a, *size);
                 if signed < 0 {
                     0
@@ -1826,58 +1832,62 @@ pub fn execute(
             q,
             size,
         } => {
-            let (rn_lo, rn_hi) = state.read_vreg128(*rn);
-            let (rm_lo, rm_hi) = state.read_vreg128(*rm);
-            let eb = 1u32 << *size; // 1, 2, 4, 8 bytes
-            let eb_bits = eb * 8;
-            if *q == 1 {
-                // Q=1: combine Rn and Rm, pairwise add
-                let mut result_lo = 0u64;
-                let mut result_hi = 0u64;
-                let total_lanes = 128 / eb_bits;
-                // Read all elements from Rn (lo) and Rm (hi)
-                let mut elems = Vec::with_capacity(total_lanes as usize);
-                for i in 0..(total_lanes / 2) {
-                    let shift = i * eb_bits;
-                    let val = if shift < 64 {
-                        (rn_lo >> shift) & ((1u64 << eb_bits) - 1)
-                    } else {
-                        (rn_hi >> (shift - 64)) & ((1u64 << eb_bits) - 1)
-                    };
-                    elems.push(val);
-                }
-                for i in 0..(total_lanes / 2) {
-                    let shift = i * eb_bits;
-                    let val = if shift < 64 {
-                        (rm_lo >> shift) & ((1u64 << eb_bits) - 1)
-                    } else {
-                        (rm_hi >> (shift - 64)) & ((1u64 << eb_bits) - 1)
-                    };
-                    elems.push(val);
-                }
-                // Pairwise add
-                for pair in 0..(total_lanes / 2) {
-                    let sum =
-                        elems[(pair * 2) as usize].wrapping_add(elems[(pair * 2 + 1) as usize]);
-                    let out_shift = pair * eb_bits;
-                    if out_shift < 64 {
-                        result_lo |= sum << out_shift;
-                    } else {
-                        result_hi |= sum << (out_shift - 64);
-                    }
-                }
-                state.write_vreg128(*rd, result_lo, result_hi);
-            } else {
-                // Q=0: pairwise add Rn only
-                let lanes = 64 / eb_bits;
-                let mut result = 0u64;
-                for pair in 0..(lanes / 2) {
-                    let a = (rn_lo >> (pair * 2 * eb_bits)) & ((1u64 << eb_bits) - 1);
-                    let b = (rn_lo >> ((pair * 2 + 1) * eb_bits)) & ((1u64 << eb_bits) - 1);
-                    result |= a.wrapping_add(b) << (pair * eb_bits);
-                }
-                state.write_vreg(*rd, result);
+            simd_pairwise(state, *rd, *rn, *rm, *q, *size, u64::wrapping_add);
+            Ok(Some(ExecResult::Continue))
+        }
+        A64Inst::SimdAddpScalar { rd, rn } => {
+            let (low, high) = state.read_vreg128(*rn);
+            state.write_vreg128(*rd, low.wrapping_add(high), 0);
+            Ok(Some(ExecResult::Continue))
+        }
+        A64Inst::SimdMinmaxp {
+            rd,
+            rn,
+            rm,
+            q,
+            size,
+            unsigned,
+            is_max,
+        } => {
+            simd_pairwise(state, *rd, *rn, *rm, *q, *size, |a, b| {
+                let a_is_greater = if *unsigned {
+                    a > b
+                } else {
+                    to_signed(a, *size) > to_signed(b, *size)
+                };
+                if a_is_greater == *is_max { a } else { b }
+            });
+            Ok(Some(ExecResult::Continue))
+        }
+        A64Inst::SimdAddlp {
+            rd,
+            rn,
+            q,
+            size,
+            unsigned,
+            accumulate,
+        } => {
+            let (src_lo, src_hi) = state.read_vreg128(*rn);
+            let (dst_lo, dst_hi) = state.read_vreg128(*rd);
+            let eb = elem_bytes(*size) as usize;
+            let lanes = (if *q == 1 { 16 } else { 8 }) / (eb * 2);
+            let (mut low, mut high) = (0, 0);
+            for lane in 0..lanes {
+                let a = simd_get_elem(src_lo, src_hi, lane * 2, eb);
+                let b = simd_get_elem(src_lo, src_hi, lane * 2 + 1, eb);
+                let sum = if *unsigned {
+                    a.wrapping_add(b)
+                } else {
+                    (to_signed(a, *size) as u64).wrapping_add(to_signed(b, *size) as u64)
+                };
+                let result = if *accumulate {
+                    sum.wrapping_add(simd_get_elem(dst_lo, dst_hi, lane, eb * 2))
+                } else {
+                    sum
+                };
+                simd_set_elem(&mut low, &mut high, lane, eb * 2, result);
             }
+            write_simd_result(state, *rd, *q, low, high);
             Ok(Some(ExecResult::Continue))
         }
 
@@ -2057,7 +2067,7 @@ pub fn execute(
         // ===== SIMD unary integer =====
         // ABS: absolute value per element
         A64Inst::SimdAbs { rd, rn, q, size } => {
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| {
                 let s = to_signed(a, *size);
                 from_signed(s.unsigned_abs() as i64, *size)
             });
@@ -2065,7 +2075,7 @@ pub fn execute(
         }
         // CLS: count leading sign bits per element (consecutive bits matching sign, minus 1)
         A64Inst::SimdCls { rd, rn, q, size } => {
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| {
                 let bits = 8u32 << *size;
                 let mask = element_mask(*size);
                 let val = a & mask;
@@ -2081,7 +2091,7 @@ pub fn execute(
         }
         // CLZ: count leading zeros per element
         A64Inst::SimdClz { rd, rn, q, size } => {
-            simd_unop(state, *rd, *rn, *q, *size, |a| {
+            simd_unop(state, *rd, *rn, *q, *size, false, |a| {
                 let mask = element_mask(*size);
                 (a & mask).leading_zeros() as u64
             });
@@ -2170,15 +2180,17 @@ pub fn execute(
             is_64,
         } => {
             if *is_64 {
-                let result = -(state.read_dreg(*rn) * state.read_dreg(*rm)) - state.read_dreg(*ra);
-                state.write_dreg(*rd, result);
+                let result =
+                    (-state.read_dreg(*rn)).mul_add(state.read_dreg(*rm), -state.read_dreg(*ra));
+                state.write_dreg_a64(*rd, result);
             } else {
-                let result = -(state.read_sreg(*rn) * state.read_sreg(*rm)) - state.read_sreg(*ra);
-                state.write_sreg(*rd, result);
+                let result =
+                    (-state.read_sreg(*rn)).mul_add(state.read_sreg(*rm), -state.read_sreg(*ra));
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
-        // FNMSUB: Rd = -(Rn * Rm) + Ra
+        // FNMSUB: Rd = (Rn * Rm) - Ra
         A64Inst::Fnmsub {
             rd,
             rn,
@@ -2187,11 +2199,15 @@ pub fn execute(
             is_64,
         } => {
             if *is_64 {
-                let result = -(state.read_dreg(*rn) * state.read_dreg(*rm)) + state.read_dreg(*ra);
-                state.write_dreg(*rd, result);
+                let result = state
+                    .read_dreg(*rn)
+                    .mul_add(state.read_dreg(*rm), -state.read_dreg(*ra));
+                state.write_dreg_a64(*rd, result);
             } else {
-                let result = -(state.read_sreg(*rn) * state.read_sreg(*rm)) + state.read_sreg(*ra);
-                state.write_sreg(*rd, result);
+                let result = state
+                    .read_sreg(*rn)
+                    .mul_add(state.read_sreg(*rm), -state.read_sreg(*ra));
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -2209,7 +2225,7 @@ pub fn execute(
                 } else {
                     a.max(b)
                 };
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let a = state.read_sreg(*rn);
                 let b = state.read_sreg(*rm);
@@ -2220,7 +2236,7 @@ pub fn execute(
                 } else {
                     a.max(b)
                 };
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -2236,7 +2252,7 @@ pub fn execute(
                 } else {
                     a.min(b)
                 };
-                state.write_dreg(*rd, result);
+                state.write_dreg_a64(*rd, result);
             } else {
                 let a = state.read_sreg(*rn);
                 let b = state.read_sreg(*rm);
@@ -2247,7 +2263,7 @@ pub fn execute(
                 } else {
                     a.min(b)
                 };
-                state.write_sreg(*rd, result);
+                state.write_sreg_a64(*rd, result);
             }
             Ok(Some(ExecResult::Continue))
         }
@@ -2300,47 +2316,6 @@ pub fn execute(
             Ok(Some(ExecResult::Continue))
         }
 
-        // ===== FP to integer (round to nearest with ties away) =====
-        // FCVTAS: float → signed integer, round to nearest with ties away from zero
-        A64Inst::Fcvtas {
-            rd,
-            rn,
-            int_width,
-            fp_is_64,
-        } => {
-            let value = if *fp_is_64 {
-                state.read_dreg(*rn)
-            } else {
-                state.read_sreg(*rn) as f64
-            };
-            let rounded = value.round();
-            let result = match int_width {
-                Width::W32 => (rounded as i32) as u32 as u64,
-                Width::W64 => rounded as i64 as u64,
-            };
-            write_gp(state, *rd, result);
-            Ok(Some(ExecResult::Continue))
-        }
-        A64Inst::Fcvtau {
-            rd,
-            rn,
-            int_width,
-            fp_is_64,
-        } => {
-            let value = if *fp_is_64 {
-                state.read_dreg(*rn)
-            } else {
-                state.read_sreg(*rn) as f64
-            };
-            let rounded = value.round();
-            let result = match int_width {
-                Width::W32 => (rounded as u32) as u64,
-                Width::W64 => rounded as u64,
-            };
-            write_gp(state, *rd, result);
-            Ok(Some(ExecResult::Continue))
-        }
-
         // ===== SIMD table lookup (TBL/TBX) =====
         A64Inst::SimdTbl {
             rd,
@@ -2353,7 +2328,7 @@ pub fn execute(
             let (idx_lo, idx_hi) = state.read_vreg128(*rm);
             let base = *rn as usize;
             let num_regs = *len + 1;
-            let (table_buf, table_len) = simd_table_bytes(state, base, num_regs, *q);
+            let (table_buf, table_len) = simd_table_bytes(state, base, num_regs);
             let table_bytes = &table_buf[..table_len];
             let num_bytes = if *q == 1 { 16 } else { 8 };
             let dst_lo = if *is_tbx { state.read_vreg(*rd) } else { 0u64 };
@@ -2540,24 +2515,20 @@ pub fn execute(
 
         // ===== Across-lane reductions =====
         A64Inst::SimdAddv { rd, rn, q, size } => {
-            let (lo, hi) = state.read_vreg128(*rn);
-            let eb = elem_bytes(*size);
-            let bits = if *q == 1 { 128 } else { 64 };
-            let lanes = bits / (eb as u32 * 8);
-            let mask = element_mask(*size);
-            let mut sum = 0u64;
-            for i in 0..lanes {
-                let shift = (i as u64) * (eb as u64 * 8);
-                let elem = if shift < 64 {
-                    (lo >> shift) & mask
-                } else {
-                    (hi >> (shift - 64)) & mask
-                };
-                sum = sum.wrapping_add(elem);
-            }
-            // Result in lowest element, zero rest
-            let result = sum & mask;
-            state.write_vreg(*rd, result);
+            let sum = simd_sum_elements(state, *rn, *q, *size, true);
+            let result = sum & element_mask(*size);
+            state.write_vreg128(*rd, result, 0);
+            Ok(Some(ExecResult::Continue))
+        }
+        A64Inst::SimdAddlv {
+            rd,
+            rn,
+            q,
+            size,
+            unsigned,
+        } => {
+            let sum = simd_sum_elements(state, *rn, *q, *size, *unsigned);
+            state.write_vreg128(*rd, sum & element_mask(*size + 1), 0);
             Ok(Some(ExecResult::Continue))
         }
 
@@ -2583,7 +2554,7 @@ pub fn execute(
                     best = best.min(signed);
                 }
             }
-            state.write_vreg(*rd, from_signed(best, *size));
+            state.write_vreg128(*rd, (best as u64) & mask, 0);
             Ok(Some(ExecResult::Continue))
         }
 
@@ -2608,7 +2579,7 @@ pub fn execute(
                     best = best.min(elem);
                 }
             }
-            state.write_vreg(*rd, best & mask);
+            state.write_vreg128(*rd, best & mask, 0);
             Ok(Some(ExecResult::Continue))
         }
 
@@ -2847,12 +2818,20 @@ fn simd_binop(
 }
 
 /// Apply a unary operation element-wise across SIMD register lanes.
-fn simd_unop(state: &mut CpuState, rd: u8, rn: u8, q: u8, size: u8, op: impl Fn(u64) -> u64) {
+fn simd_unop(
+    state: &mut CpuState,
+    rd: u8,
+    rn: u8,
+    q: u8,
+    size: u8,
+    scalar: bool,
+    op: impl Fn(u64) -> u64,
+) {
     let (a_lo, a_hi) = state.read_vreg128(rn);
 
     let eb = elem_bytes(size);
     let bits = if q == 1 { 128 } else { 64 };
-    let lanes = bits / (eb as u32 * 8);
+    let lanes = if scalar { 1 } else { bits / (eb as u32 * 8) };
 
     let (mut r_lo, mut r_hi) = (0u64, 0u64);
     let mask = element_mask(size);
@@ -3011,22 +2990,59 @@ fn simd_binop_acc(
     write_simd_result(state, rd, q, r_lo, r_hi);
 }
 
-/// Build a byte table from consecutive SIMD registers for TBL/TBX without heap allocation.
-/// `base`: starting register, `num_regs`: how many registers (1..4), `q`: 0=64-bit, 1=128-bit.
-fn simd_table_bytes(state: &CpuState, base: usize, num_regs: u8, q: u8) -> ([u8; 64], usize) {
+/// TBL/TBX tables contain 1..4 full registers even when the result is 64-bit.
+fn simd_table_bytes(state: &CpuState, base: usize, num_regs: u8) -> ([u8; 64], usize) {
     let mut table = [0u8; 64];
-    let mut len = 0usize;
     for i in 0..num_regs {
         let reg = ((base + i as usize) & 31) as u8;
         let (lo, hi) = state.read_vreg128(reg);
-        table[len..len + 8].copy_from_slice(&lo.to_le_bytes());
-        len += 8;
-        if q == 1 {
-            table[len..len + 8].copy_from_slice(&hi.to_le_bytes());
-            len += 8;
+        let offset = i as usize * 16;
+        table[offset..offset + 8].copy_from_slice(&lo.to_le_bytes());
+        table[offset + 8..offset + 16].copy_from_slice(&hi.to_le_bytes());
+    }
+    (table, num_regs as usize * 16)
+}
+
+/// Pair adjacent elements of Vn and Vm independently, then concatenate the
+/// packed results. Snapshot both sources before committing an aliased Vd.
+fn simd_pairwise(
+    state: &mut CpuState,
+    rd: u8,
+    rn: u8,
+    rm: u8,
+    q: u8,
+    size: u8,
+    op: impl Fn(u64, u64) -> u64,
+) {
+    let sources = [state.read_vreg128(rn), state.read_vreg128(rm)];
+    let eb = elem_bytes(size) as usize;
+    let pairs = (if q == 1 { 16 } else { 8 }) / (eb * 2);
+    let (mut low, mut high) = (0, 0);
+    for (source, (src_lo, src_hi)) in sources.into_iter().enumerate() {
+        for pair in 0..pairs {
+            let a = simd_get_elem(src_lo, src_hi, pair * 2, eb);
+            let b = simd_get_elem(src_lo, src_hi, pair * 2 + 1, eb);
+            simd_set_elem(&mut low, &mut high, source * pairs + pair, eb, op(a, b));
         }
     }
-    (table, len)
+    write_simd_result(state, rd, q, low, high);
+}
+
+fn simd_sum_elements(state: &CpuState, rn: u8, q: u8, size: u8, unsigned: bool) -> u64 {
+    let (lo, hi) = state.read_vreg128(rn);
+    let eb = elem_bytes(size) as usize;
+    let lanes = (if q == 1 { 16 } else { 8 }) / eb;
+    let mut sum = 0u64;
+    for lane in 0..lanes {
+        let element = simd_get_elem(lo, hi, lane, eb);
+        let value = if unsigned {
+            element
+        } else {
+            to_signed(element, size) as u64
+        };
+        sum = sum.wrapping_add(value);
+    }
+    sum
 }
 
 /// Extract a multi-byte element from a (lo, hi) pair.
