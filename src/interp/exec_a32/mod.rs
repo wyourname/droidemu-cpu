@@ -143,6 +143,7 @@ pub(crate) fn classify_a32(inst: &A32Inst) -> A32OpGroup {
         | A32Inst::VfpMovImm { .. }
         | A32Inst::VfpMovFromGp { .. }
         | A32Inst::VfpMovToGp { .. }
+        | A32Inst::VfpMovCorePair { .. }
         | A32Inst::VfpCmp { .. }
         | A32Inst::VfpCmpe { .. }
         | A32Inst::VfpCmpz { .. }
@@ -155,6 +156,7 @@ pub(crate) fn classify_a32(inst: &A32Inst) -> A32OpGroup {
         | A32Inst::VfpFms { .. }
         | A32Inst::VldrVfp { .. }
         | A32Inst::VstrVfp { .. }
+        | A32Inst::VfpLoadStoreMultiple { .. }
         | A32Inst::Vmrs { .. }
         | A32Inst::Vmsr { .. }
         | A32Inst::NeonShrImm { .. } => A32OpGroup::Vfp,
@@ -213,7 +215,7 @@ pub(crate) fn execute_normalized_a32(
         A32OpGroup::Branch => branch::execute(state, inst, mem, current_pc)?,
         A32OpGroup::System => system::execute(state, inst, mem, current_pc)?,
         A32OpGroup::Neon => neon::execute(state, inst, mem, current_pc)?,
-        A32OpGroup::Vfp => vfp::execute(state, inst, mem)?,
+        A32OpGroup::Vfp => vfp::execute(state, inst, mem, current_pc)?,
     };
     if let Some(result) = direct {
         return Ok(result);
@@ -335,7 +337,7 @@ pub fn execute_one_a32(
     if let Some(result) = neon::execute(state, inst, mem, current_pc)? {
         return Ok(result);
     }
-    if let Some(result) = vfp::execute(state, inst, mem)? {
+    if let Some(result) = vfp::execute(state, inst, mem, current_pc)? {
         return Ok(result);
     }
     unreachable!("Unhandled A32 instruction: {:?}", inst)

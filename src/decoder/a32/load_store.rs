@@ -159,7 +159,7 @@ pub fn decode_extra_load_store(inst: u32) -> Result<A32Inst> {
         // Immediate offset
         match (l, opcode) {
             // LDRD/STRD (imm)
-            (true, 0b00) => Ok(A32Inst::Ldrd {
+            (false, 0b10) => Ok(A32Inst::Ldrd {
                 rt,
                 rn,
                 imm8,
@@ -167,7 +167,7 @@ pub fn decode_extra_load_store(inst: u32) -> Result<A32Inst> {
                 u,
                 w,
             }),
-            (false, 0b00) => Ok(A32Inst::Strd {
+            (false, 0b11) => Ok(A32Inst::Strd {
                 rt,
                 rn,
                 imm8,
@@ -253,6 +253,44 @@ pub fn decode_extra_load_store(inst: u32) -> Result<A32Inst> {
                 w,
             }),
             _ => Ok(A32Inst::Unimplemented(inst)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::decoder::{A32Inst, decode_a32};
+
+    #[test]
+    fn arm_dual_immediate_transfers_decode_real_opcodes() {
+        for (opcode, expected) in [
+            (
+                0xe1c9_01dc,
+                A32Inst::Ldrd {
+                    rt: 0,
+                    rn: 9,
+                    imm8: 28,
+                    p: true,
+                    u: true,
+                    w: false,
+                },
+            ),
+            (
+                0xe1c9_01fc,
+                A32Inst::Strd {
+                    rt: 0,
+                    rn: 9,
+                    imm8: 28,
+                    p: true,
+                    u: true,
+                    w: false,
+                },
+            ),
+        ] {
+            assert_eq!(
+                decode_a32(opcode).expect("valid A32 immediate dual transfer"),
+                expected
+            );
         }
     }
 }

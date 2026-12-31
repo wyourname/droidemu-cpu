@@ -1228,6 +1228,20 @@ pub enum A32Inst {
         is_64: bool,
         add: bool,
     },
+    VfpLoadStoreMultiple {
+        dd: u8,
+        rn: u8,
+        registers: u8,
+        load: bool,
+        add: bool,
+        wback: bool,
+    },
+    VfpMovCorePair {
+        dm: u8,
+        rt: u8,
+        rt2: u8,
+        to_gp: bool,
+    },
     NeonShrImm {
         dd: u8,
         dm: u8,

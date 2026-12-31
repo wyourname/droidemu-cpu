@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.3.1 - 2026-12-31
+
+Targeted ARM32/VFP correctness fixes, with no additional dependencies.
+
+### Fixed
+
+- Decode scalar `VLDR/VSTR` S-register numbers with the same `Vd:D` mapping
+  as VFP data processing. Odd and high-numbered S registers no longer use
+  the D-register numbering rule; double-precision register decoding is retained.
+- Distinguish D-register `VLDM/VSTM` and `VPUSH/VPOP` lists from scalar memory
+  transfers, move every listed register and apply the encoded base writeback.
+  Unsupported or reserved list encodings are rejected instead of aliasing a
+  scalar load/store.
+- Decode both directions of core-pair `VMOV` and preserve their raw 64-bit
+  payload through the two 32-bit core registers.
+- Use architectural ARM32 SP and PC values for VFP scalar memory addressing,
+  with 32-bit wrapping rather than unused general-register slots.
+- Decode `VMOV` immediates and `VCMP/VCMPE` register/zero forms independently,
+  including single-precision register selection and high D registers. Expand
+  immediate floating-point values to their exact S/D bit patterns.
+- Write VFP comparison flags to FPSCR, preserving cumulative status, and copy
+  them to APSR only through `VMRS`. Quiet/signaling NaNs set the corresponding
+  invalid-operation status for the covered comparison forms.
+- Match the architectural immediate `LDRD/STRD` opcode fields.
+
+### Compatibility
+
+- `A32Inst` adds `VfpLoadStoreMultiple` and `VfpMovCorePair`. Downstream code
+  using exhaustive matches on this public enum must add the corresponding
+  arms; this is a source-compatibility change even though the release number
+  is 0.3.1. Existing variants and their fields are retained.
+- These fixes do not claim complete VFP arithmetic, exception trapping or
+  complete AArch32 S/D/Q register-view aliasing semantics. New VFP operations
+  use the shared interpreter/helper execution paths, not new native lowering.
+
+### Regression coverage
+
+- LLVM-confirmed scalar register-boundary encodings, complete D-register
+  lists, core-pair round trips, SP/PC addressing and comparison flags.
+- Exact scalar memory bits, preservation of unrelated registers and lanes,
+  and cold/hot `VMOV -> VSTR -> VLDR` execution with JIT enabled and disabled.
+
 ## 0.3.0 - 2026-12-30
 
 This is a source-breaking release relative to 0.2.0. The crate remains a

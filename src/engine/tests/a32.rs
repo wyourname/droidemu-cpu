@@ -12,6 +12,63 @@ fn compiler() -> ExecutionEngine {
 }
 
 #[test]
+fn arm_vfp_single_memory_keeps_register_selection_across_tiers() {
+    let mut mem = FastTestMemory::new(BASE, 2, true);
+    mem.space = Some(AddressSpaceId::fresh());
+    mem.write_words(
+        BASE,
+        &[
+            0xeeb1_1a04, // vmov.f32 s2, #5.0
+            0xed81_1a00, // vstr s2, [r1]
+            0xedd1_0a00, // vldr s1, [r1]
+            0xedc1_0a01, // vstr s1, [r1, #4]
+            0xedd1_fa01, // vldr s31, [r1, #4]
+            0xedc1_fa02, // vstr s31, [r1, #8]
+            0xef00_0042, // svc #0x42
+        ],
+    );
+    for enable_jit in [false, true] {
+        let mut engine = ExecutionEngine::new(EngineConfig {
+            enable_jit,
+            jit_threshold: 0,
+        });
+        for _ in 0..2 {
+            mem.write_words(DATA, &[0; 3]);
+            let mut state = CpuState {
+                pc: BASE,
+                nzcv: 0x9000_0000,
+                fpsr: 0x0800_0410,
+                ..Default::default()
+            };
+            for (index, value) in state.vregs.iter_mut().enumerate() {
+                *value = [0x1234_5678_0000_0000 | index as u64, 0xfeed_face_dead_beef];
+            }
+            state.regs[1] = DATA;
+            let expected_regs = state.regs;
+            let mut expected_vregs = state.vregs;
+            for reg in [1, 2, 31] {
+                expected_vregs[reg][0] = 0x1234_5678_0000_0000 | u64::from(5.0f32.to_bits());
+            }
+            let (exit, ran) = engine.run(&mut state, &mem, GuestArch::AArch32, u64::MAX, 7);
+            assert!(
+                matches!(exit, RunExit::Svc { pc, imm: 0x42 } if pc == BASE + 24),
+                "{exit:?}"
+            );
+            assert_eq!(ran, 7);
+            for offset in [0, 4, 8] {
+                assert_eq!(
+                    mem.read_u32(DATA + offset).expect("stored scalar"),
+                    5.0f32.to_bits()
+                );
+            }
+            assert_eq!(state.vregs, expected_vregs);
+            assert_eq!(state.regs, expected_regs);
+            assert_eq!((state.nzcv, state.fpsr), (0x9000_0000, 0x0800_0410));
+        }
+    }
+}
+
+#[test]
 fn exchange_captures_lr_and_returns_in_the_callers_mode() {
     // BLX LR calls a function in the opposite mode. BX LR returns to SVC.
     for (thumb, caller, callee, link) in [

@@ -4,13 +4,15 @@
 
 A pure-Rust, zero-FFI **AArch64 / ARM32 / Thumb** CPU execution engine and **x86-64 JIT compiler** built for high-throughput Android native emulation, binary analysis, and dynamic instrumentation.
 
-## Version 0.3
+## Version 0.3.1
 
-Version 0.3 expands user-mode instruction coverage and fixes floating-point,
-Thumb Carry, ARM32 DSP and A64 SIMD semantics. It contains source-breaking
-changes to public decoded instruction enums and `CpuState`; see the
-[release notes and migration guide](CHANGELOG.md#030---2026-12-30) before updating
-from 0.2. It does not claim complete Arm ISA or full-system emulation.
+Version 0.3.1 fixes ARM32 VFP register selection, scalar and register-list
+transfers, core-pair moves, immediate expansion and comparison flags, together
+with immediate `LDRD/STRD` decoding. Two public `A32Inst` variants were added;
+downstream exhaustive matches must handle them. See the
+[release notes](CHANGELOG.md#031---2026-12-31) and the
+[migration guide from 0.2](CHANGELOG.md#migration-from-02).
+It does not claim complete Arm ISA or full-system emulation.
 
 ## Highlights
 
@@ -54,7 +56,7 @@ Add `droidemu-cpu` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-droidemu-cpu = "0.3"
+droidemu-cpu = "0.3.1"
 ```
 
 Run an AArch64 loop with `ExecutionEngine` and a flat fast-page memory provider (see [`examples/a64_sum.rs`](examples/a64_sum.rs)):
